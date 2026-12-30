@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS tiles (
 CREATE TABLE IF NOT EXISTS sites (
     key TEXT PRIMARY KEY, name TEXT, lat REAL, lng REAL, score INTEGER, strength TEXT, category TEXT,
     condition TEXT, kind TEXT, sources TEXT, reasons TEXT, detail TEXT, first_seen TEXT, added TEXT,
-    aliases TEXT, entrances TEXT, reported TEXT, reported_as TEXT, reported_by TEXT, report TEXT, dates TEXT
+    aliases TEXT, entrances TEXT, reported TEXT, reported_as TEXT, reported_by TEXT, report TEXT, dates TEXT, vacancy INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS sites_lat ON sites(lat);
 CREATE INDEX IF NOT EXISTS sites_score ON sites(score);
@@ -66,7 +66,7 @@ SITE_LIST_FIELDS = ("key, name, lat, lng, score, strength, category, condition, 
 # Every place in brief, for phones to keep: enough to draw the map, fill the list and search offline.
 INDEX_COLUMNS = ["key", "name", "lat", "lng", "score", "strength", "category", "condition", "kind", "sources",
                  "added", "first_seen", "aliases", "entrance_count", "summary", "reported", "reported_as", "reported_by",
-                 "report", "dates"]
+                 "report", "dates", "vacancy"]
 MAP_SITE_LIMIT = 400   # more matches than this in view and the map shows clusters instead
 # SQLite lets one connection write at a time. Every source refreshing at once (a restart, "Update all") queues for
 # that turn: waiting up to ten minutes for it, rather than giving up after 30 seconds with "database is locked".
@@ -112,7 +112,7 @@ class Store:
                                         ("od_items", "reported_as", "TEXT"), ("od_items", "dates", "TEXT"),
                                         ("sites", "reported", "TEXT"), ("sites", "reported_as", "TEXT"),
                                         ("sites", "reported_by", "TEXT"), ("sites", "report", "TEXT"),
-                                        ("sites", "dates", "TEXT")):
+                                        ("sites", "dates", "TEXT"), ("sites", "vacancy", "INTEGER DEFAULT 0")):
                 if column not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
@@ -349,7 +349,7 @@ class Store:
                  json.dumps(s.get("aliases") or [], ensure_ascii=False),
                  json.dumps(s.get("entrances") or [], ensure_ascii=False), s.get("reported"), s.get("reported_as"),
                  s.get("reported_by"), json.dumps(s["report"]) if s.get("report") else None,
-                 json.dumps(s.get("dates") or {})) for s in sites]
+                 json.dumps(s.get("dates") or {}), s.get("vacancy", 0)) for s in sites]
         # Phones keep a copy of the map, and answer from it while it matches the server's. A rebuild that comes
         # out the same (a restart, or an update that found nothing new) leaves theirs current, and the table alone.
         # The best-spots rules count too: phones apply them to their copy, so new rules need a new copy.
@@ -368,7 +368,7 @@ class Store:
             db.execute(f"CREATE TABLE {table} {SITES_DDL}")
         for batch in _batches(rows):
             with self.connect() as db:
-                db.executemany(f"INSERT INTO {table} VALUES ({', '.join('?' * 21)})", batch)
+                db.executemany(f"INSERT INTO {table} VALUES ({', '.join('?' * len(batch[0]))})", batch)
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")      # DDL doesn't start a transaction by itself: the swap is all or nothing
             db.execute("DROP TABLE sites")
@@ -434,7 +434,16 @@ class Store:
         """A place's reports, straight onto the map: one row, as the next rebuild would leave it. (The rebuild
         also weighs them for the place's last update; the panel shows that live meanwhile.)"""
         with self.connect() as db:
+            old = db.execute("SELECT report FROM sites WHERE key = ?", (key,)).fetchone()
+            if not old:
+                return
+            previous = json.loads(old[0] or "null") or {}
             db.execute("UPDATE sites SET report = ? WHERE key = ?", (json.dumps(summary) if summary else None, key))
+            # Invalidate cached phone indexes when a place enters or leaves Best spots.
+            def excluded(report):
+                return any(report.get("tags", {}).get(tag) for tag in BEST["exclude_reports"])
+            if excluded(previous) != excluded(summary or {}):
+                db.execute("INSERT OR REPLACE INTO settings VALUES ('sites_built', ?)", (json.dumps(now_iso()),))
 
     def sites_built(self) -> str:
         """When the map was last rebuilt (or, from before that was recorded, something that changes with it)."""
@@ -451,9 +460,9 @@ class Store:
             rows = db.execute("SELECT key, name, ROUND(lat, 5), ROUND(lng, 5), score, strength, category, condition, "
                               "kind, sources, added, first_seen, aliases, "
                               "json_array_length(entrances), json_extract(reasons, '$[0]'), reported, reported_as, "
-                              "reported_by, report, dates FROM sites ORDER BY key")
+                              "reported_by, report, dates, vacancy FROM sites ORDER BY key")
             return [[*r[:12], json.loads(r[12] or "[]"), r[13] or 0, r[14] or "", *r[15:18], json.loads(r[18] or "null"),
-                     json.loads(r[19] or "{}")] for r in rows]
+                     json.loads(r[19] or "{}"), r[20]] for r in rows]
 
     def sites_by_key(self, keys: list[str]) -> list[dict]:
         """Everything about particular places (any that no longer exist are left out)."""
@@ -472,8 +481,14 @@ class Store:
             return [_decode_site(r) for r in rows]
 
     def _site_filter(self, bbox=None, min_score=0, categories=None, sources=None, added_since=None, q=None,
-                     best=False, date_kind=None, date_from=None, date_to=None):
+                     best=False, vacancy=False, date_kind=None, date_from=None, date_to=None):
         where, args = ["score >= ?"], [max(min_score, BEST["min_score"]) if best else min_score]
+        if vacancy:
+            where.append("vacancy = 1")
+        if best or vacancy:
+            for tag in BEST["exclude_reports"]:
+                where.append("COALESCE(json_extract(report, ?), 0) = 0")
+                args.append("$.tags." + tag)
         if best:   # config.BEST: standing, empty or derelict, and somewhere to go and see
             where.append(f"(condition IN ({','.join('?' * len(BEST['conditions']))})"
                          " OR condition GLOB 'Closed [0-9][0-9][0-9][0-9]')")

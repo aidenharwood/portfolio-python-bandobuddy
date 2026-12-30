@@ -18,7 +18,8 @@ from .scoring import category_for, condition_for, score_site, strength_for
 from .store import Store, now_iso
 from . import reports as visitor_reports
 from .opendata import latest_date
-from .wikidata import evaluate, wikipedia_title
+from .wikidata import evaluate, warning_for, wikipedia_title
+from .vacancy import conflict, vacancy_reason
 
 TWIN_M = 40      # OSM elements this close (and not differently named) are one site
 MATCH_M = 80     # Wikidata items this close and similarly named, or within SAME_SPOT_M, join a site
@@ -462,8 +463,18 @@ def build_sites(store: Store) -> int:
     # Wikidata: attach to an OSM site at the same spot, otherwise a site of its own.
     intros = store.intros()
     for row in sorted(store.active_wd(), key=lambda r: r["qid"]):
-        ev = evaluate(row, intros.get(wikipedia_title(row["wiki"]) or ""))
+        intro = intros.get(wikipedia_title(row["wiki"]) or "")
+        ev = evaluate(row, intro)
         if not ev:
+            warning = warning_for(row, intro)
+            if warning:
+                # Avoid treating the demolition of a neighbour as evidence about this building.
+                for nearby in grid.near(row["lat"], row["lng"]):
+                    linked = any(m["tags"].get("wikidata") == row["qid"] for m in nearby["osm"])
+                    named = row["label"] in _site_names(nearby) and haversine_m(
+                        row["lat"], row["lng"], nearby["lat"], nearby["lng"]) <= SAME_SPOT_M
+                    if linked or named:
+                        nearby["wikidata_warning"] = warning
             continue
         dates = ([["closed", row["ended"][:4]]] if row.get("ended") else []) \
             + ([["last edited", row["modified"]]] if row.get("modified") else [])
@@ -529,7 +540,11 @@ def build_sites(store: Store) -> int:
         site["in_use"] = attractions.covering(site["lat"], site["lng"], site["name"])
         site["gone"] = demolished.covering(site["lat"], site["lng"], site["name"])
         members = site["osm"] + site["wikidata"] + site["open"]
+        site["conflict"] = conflict(site)
         score, reasons = score_site(site)
+        direct = vacancy_reason(site)
+        if direct and direct not in reasons:
+            reasons.append(direct)
         first_seen = min(m["first_seen"] for m in members)
         # "New" only once a source's first full crawl is done, and only if every part of the site is new.
         is_new = all(baseline(m["source"]) and m["first_seen"] > baseline(m["source"]) for m in members)
@@ -546,6 +561,7 @@ def build_sites(store: Store) -> int:
             "lat": site["lat"],
             "lng": site["lng"],
             "score": score,
+            "vacancy": int(bool(direct)),
             "strength": strength_for(score),
             "category": category_for(site),
             "condition": condition_for(site),

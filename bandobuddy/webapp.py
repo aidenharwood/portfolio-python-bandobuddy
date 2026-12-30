@@ -119,6 +119,8 @@ def parse_filters(qs: dict[str, list[str]]) -> dict:
     filters["min_score"] = 0 if one("weak") in ("1", "true", "yes") else WEAK_BELOW
     if one("best") in ("1", "true", "yes"):     # config.BEST: the places worth the trip
         filters["best"] = True
+    if one("vacancy") in ("1", "true", "yes"):
+        filters["vacancy"] = True
     cats = [c for c in one("categories").split(",") if c in CATEGORY_KEYS]
     if cats:
         filters["categories"] = cats
