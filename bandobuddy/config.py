@@ -104,6 +104,7 @@ REPORTS_PER_HOUR = 30     # from one address: plenty for a day out, too few to s
 # and they're part of what the map's built from: change them and phones fetch it again.
 BEST = {
     "min_score": WEAK_BELOW,
+    "exclude_reports": ["lived-in", "conversion", "demolition"],
     "conditions": ["Abandoned", "Disused", "Ruin", "At risk", "Empty", "Unfinished", "Old military", "Cave",
                    "Demolition approved", "Closing", "Underground", "Ownerless"],
                    # ...and "Closed 1998" and the like

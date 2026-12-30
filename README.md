@@ -475,9 +475,28 @@ Places with only weak evidence are **weaker leads**: hidden unless you turn on *
 (or pass `--include-weak` to `bandobuddy export`). Stronger places win when the map is zoomed out, and are marked
 *Strong evidence*.
 
-**Best spots only**, on by default, narrows the map to places worth the trip. That means somewhere still standing,
-with good evidence it's abandoned, disused, ruined, empty, unfinished, at risk, closed (*Closed 2019*) or closing,
-or an old military site, a cave, or a quarry worked underground (*Underground*). It leaves out:
+**Derelict or empty** is on by default under *Best spots only*. The map and list use
+`best=1&vacancy=1`. At least one source must carry enough evidence on its own, before bonuses for
+the name, building type or nearby records. A closed business, a planned closure, an old military
+site or a disclaimed freehold alone won't qualify.
+
+- OpenStreetMap can flag the building directly through lifecycle tags, building condition, use,
+  vacancy or a description. A disused shop inside a building is insufficient.
+- Wikidata can explicitly describe a site's state of use. Planning reports and applications can
+  describe a derelict building. The Scottish survey distinguishes vacant buildings from vacant
+  land, and NHS estates returns distinguish wholly unoccupied sites from partly empty ones.
+- At rebuild time, evidence dated more than five years ago is left out of this filter. Undated
+  evidence still counts. OpenStreetMap check or survey dates take priority over edit dates.
+  A recent edit might just correct a spelling. No result confirms present occupancy.
+- Signs of reuse or conflicting current use lower a site's ranking. Visitor reports of habitation,
+  conversion or demolition exclude it from both filters while those reports count. Offline copies
+  reflect the reports in their last synced index.
+
+The server rebuilds existing records at startup. Refresh OpenStreetMap to pick up previously
+skipped tags. Turn off *Derelict or empty* to include historical leads again.
+
+**Best spots only** keeps the wider selection of disused, ruined, at-risk, closed and closing places,
+old military sites, caves and underground quarries. It leaves out the following places.
 
 - bare land: brownfield and cleared plots
 - capped shafts, spoil heaps and quarry holes

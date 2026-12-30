@@ -40,8 +40,8 @@ SOFT_EXCLUDE = re.compile(
     r"|hillfort|contour fort|promontory fort|fortification|cemetery|cemetery chapel|outbuilding|carriage house"
     r"|stable|barn|village lock-up|chimney|grave|tomb|milestone|boundary stone|lamp post|telephone box"
     r"|street|park|garden|well|pump|statue|sculpture|cross)$", re.I)
-GONE_STATES = re.compile(r"in use|demolish|destroy|dismantl|removed|planned|under construction", re.I)
-DEAD_STATES = re.compile(r"abandon|disused|decommission|derelict|ruin|closed|vacant|mothball|out of use|inactive", re.I)
+GONE_STATES = re.compile(r"(?<!not )(?<!no longer )\bin use\b|demolish|destroy|dismantl|removed|planned|under construction", re.I)
+DEAD_STATES = re.compile(r"abandon|disused|decommission|derelict|ruin|closed|vacant|unoccupied|not in use|no longer in use|mothball|out of use|inactive", re.I)
 UNDERGROUND = re.compile(r"\bmines?\b|quarr|colliery|bunker|pillbox|\bcaves?\b|\badit\b|\bshafts?\b|catacomb"
                          r"|air[- ]raid shelter|underground", re.I)
 _UNDERGROUND_NAMES = {"quarr": "quarry", "mines": "mine", "caves": "cave", "shafts": "shaft",
@@ -88,7 +88,10 @@ def classify(label: str, types: list[str], states: list[str], ended: str | None)
     joined = " | ".join(types)
     if HARD_EXCLUDE.search(joined):
         return None
-    if types and all(SOFT_EXCLUDE.match(t) for t in types):
+    if types and all(SOFT_EXCLUDE.match(t) for t in types) and not (
+            any(DEAD_STATES.search(s) for s in states)
+            and any(t.lower() in {"house", "farmhouse", "barn", "pub", "cottage", "detached house",
+                                  "terraced house", "outbuilding", "stable"} for t in types)):
         return None
     if any(GONE_STATES.search(s) for s in states):
         return None
@@ -133,12 +136,12 @@ def judge_intro(extract: str) -> tuple[int, str | None, str | None]:
         return -999, "Wikipedia says it's gone", quote(WIKI_GONE)
     delta, reason, snippet = 0, None, None
     dead = quote(WIKI_DEAD)
-    if dead:
-        delta, reason, snippet = 15, "Wikipedia describes it as disused", dead
     active = quote(WIKI_ACTIVE)
+    reused = quote(WIKI_REUSED)
+    if dead and not (active or reused):
+        delta, reason, snippet = 15, "Wikipedia describes it as disused", dead
     if active:
         delta, reason, snippet = delta - 20, "Wikipedia says it's still in use", active
-    reused = quote(WIKI_REUSED)
     if reused:
         delta -= 15
         if not active:
@@ -264,16 +267,30 @@ def in_use_as(types: list[str]) -> str | None:
     return None
 
 
+def warning_for(row: dict, intro: str | None) -> str | None:
+    """Negative records would otherwise vanish before they could contradict OSM."""
+    if any(GONE_STATES.search(s) for s in row["states"]) or any(
+            re.search(r"demolished|destroyed", t, re.I) for t in row["types"]):
+        return "Wikidata records current use, removal or redevelopment"
+    if intro:
+        delta, reason, _ = judge_intro(intro)
+        if delta < 0:
+            return reason
+    return None
+
+
 def evaluate(row: dict, intro: str | None) -> dict | None:
     """Turn a raw Wikidata row (plus its Wikipedia intro, if fetched) into site evidence, or None."""
     verdict = classify(row["label"], row["types"], row["states"], row["ended"])
     if not verdict:
         return None
     evidence, weight, kind = verdict
-    snippet = None
+    snippet = conflict = None
     if intro:
         delta, reason, snippet = judge_intro(intro)
         weight += delta
+        if delta < 0:
+            conflict = reason
         if reason:
             evidence += f"; {reason}"
     if weight <= 0:
@@ -291,6 +308,7 @@ def evaluate(row: dict, intro: str | None) -> dict | None:
         "url": f"https://www.wikidata.org/wiki/{row['qid']}",
         "wikipedia_url": row.get("wiki"),
         "snippet": snippet,
+        "conflict": conflict,
     }
 
 

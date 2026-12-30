@@ -467,7 +467,9 @@
       </div>
       <div class="block fsec" style="border-top:0; padding-top:0">
         <label class="switch"><input type="checkbox" id="best">
-          <span><b>Best spots only</b><small>Still standing, with good evidence it's empty or derelict, and somewhere to go and see: no bare land, capped shafts, shop units or places open to visitors.</small></span></label>
+          <span><b>Best spots only</b><small>Hide weak leads, shop units and places reported as lived in, under conversion or being demolished.</small></span></label>
+        <label class="switch" id="vacancyBlock"><input type="checkbox" id="vacancy">
+          <span><b>Derelict or empty</b><small>Require a source describing the building or site as derelict, disused or empty. Exclude evidence dated over five years ago. Undated records count. Occupancy is unverified.</small></span></label>
         <label class="switch" id="weakBlock"><input type="checkbox" id="weak">
           <span><b>Show weaker leads</b><small>Closed shop units, heritage ruins, caves and brownfield land. There are lots of these and most aren't worth the trip.</small></span></label>
       </div>
@@ -1308,7 +1310,10 @@ function filterParams() {
   const p = new URLSearchParams();
   const cats = selectedCats();
   if (cats.length && cats.length < BOOT.categories.length) p.set("categories", cats.join(","));
-  if ($("best").checked) p.set("best", "1");
+  if ($("best").checked) {
+    p.set("best", "1");
+    if ($("vacancy").checked) p.set("vacancy", "1");
+  }
   else if ($("weak").checked) p.set("weak", "1");
   const srcs = pickedSources();
   if (srcs.length && srcs.length < BOOT.sources.length) p.set("sources", srcs.join(","));
@@ -2306,6 +2311,8 @@ function initFilters() {
   $("catChips").innerHTML = BOOT.categories.map(([k, label]) =>
     `<button type="button" class="cat" data-cat="${esc(k)}" style="--c:${colour(k)}" aria-pressed="${on.has(k)}">${badge(k, "sm")}<span>${esc(label)}</span></button>`).join("");
   $("weak").checked = !!prefs.weak;
+  $("vacancy").checked = prefs.vacancy !== false;
+  $("vacancyBlock").hidden = prefs.best === false;
   $("best").checked = prefs.best !== false;     // on unless turned off
   $("weakBlock").hidden = $("best").checked;
   const onSources = initialSources(prefs);
@@ -2323,10 +2330,11 @@ function initFilters() {
   renderSourceSummary();
   const changed = () => {
     $("weakBlock").hidden = $("best").checked;
+    $("vacancyBlock").hidden = !$("best").checked;
     renderDateFilter();
     renderSourceSummary();
     savePrefs({ categories: selectedCats(), knownCategories: BOOT.categories.map(c => c[0]), weak: $("weak").checked,
-                best: $("best").checked,
+                best: $("best").checked, vacancy: $("vacancy").checked,
                 date: { kind: $("dateKind").value, op: $("dateOp").value, n: Number($("dateN").value) || 1,
                         unit: $("dateUnit").value },
                 sources: pickedSources(), knownSources: BOOT.sources.map(s => s[0]) });
@@ -2346,6 +2354,7 @@ function initFilters() {
     changed();
   });
   $("weak").addEventListener("change", changed);
+  $("vacancy").addEventListener("change", changed);
   $("best").addEventListener("change", changed);
   $("srcChecks").addEventListener("change", e => {
     if (!pickedSources().length) e.target.checked = true;  // never filter out everything
@@ -2358,6 +2367,7 @@ function initFilters() {
     for (const c of document.querySelectorAll("#catChips .cat")) c.setAttribute("aria-pressed", "true");
     $("weak").checked = false;
     $("best").checked = true;
+    $("vacancy").checked = true;
     for (const box of document.querySelectorAll("#srcChecks input")) box.checked = true;
     $("newMode").value = "";
     $("dateKind").value = "";

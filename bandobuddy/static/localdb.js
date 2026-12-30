@@ -279,6 +279,7 @@ self.LocalDB = (() => {
     const c = Object.fromEntries(meta.columns.map((name, i) => [name, i]));
     const weak = ["1", "true", "yes"].includes((params.get("weak") || "").trim());
     const best = ["1", "true", "yes"].includes((params.get("best") || "").trim()) && meta.best;
+    const vacancy = ["1", "true", "yes"].includes((params.get("vacancy") || "").trim());
     const minScore = best ? Math.max(weak ? 0 : meta.weak_below, best.min_score) : weak ? 0 : meta.weak_below;
     const bestConditions = best && new Set(best.conditions);
     const skipKinds = best && new Set(best.skip_kinds);
@@ -292,7 +293,8 @@ self.LocalDB = (() => {
     const q = (params.get("q") || "").trim().slice(0, 80).toLowerCase();
     const squashed = q.replace(/[\s-]+/g, "");
     const test = row => {
-      if (row[c.score] < minScore) return false;
+      if (row[c.score] < minScore || (vacancy && !row[c.vacancy])) return false;
+      if ((best || vacancy) && meta.best.exclude_reports.some(tag => row[c.report]?.tags?.[tag])) return false;
       if (bbox) {
         const [w, s, e, n] = bbox;
         if (row[c.lat] < s || row[c.lat] > n || row[c.lng] < w || row[c.lng] > e) return false;
@@ -424,7 +426,8 @@ self.LocalDB = (() => {
     }
     const meta = await index();
     if (!meta) return null;
-    if (searchParams.get("best") && !(meta.best && meta.best.vague_kinds)) return null;   // older rules: ask the server
+    if ((searchParams.get("best") || searchParams.get("vacancy")) &&
+        !(meta.best?.exclude_reports && meta.columns.includes("vacancy"))) return null;   // older rules: ask the server
     if (searchParams.get("date") && !meta.columns.includes("dates")) return null;   // kept before dates: ask the server
     const result = pathname === "/api/map" ? await mapView(meta, searchParams)
       : pathname === "/api/list" ? await list(meta, searchParams) : null;

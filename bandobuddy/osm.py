@@ -33,8 +33,10 @@ MEDIUM = 25
 CAVE = 15
 WEAK = 10
 
-DEAD_WORDS_RX = "derelict|abandoned|disused|boarded up|ruined"
+DEAD_WORDS_RX = "derelict|abandoned|disused|boarded[- ]up|ruined|unoccupied|stands? empty|standing empty|vacant|mothballed"
 _DEAD_WORDS = re.compile(rf"\b({DEAD_WORDS_RX})\b", re.I)
+_PAST_OR_NEGATED = re.compile(r"\b(?:not|never|no longer|formerly|previously|once|was|temporarily|possibly)"
+                              r"(?:\s+\w+){0,2}\s+$", re.I)
 MINE_TAGS = {("man_made", "adit"), ("man_made", "mineshaft"), ("historic", "mine"), ("historic", "mine_shaft"),
              ("historic", "mine_adit"), ("historic", "quarry")}
 
@@ -42,7 +44,11 @@ MINE_TAGS = {("man_made", "adit"), ("man_made", "mineshaft"), ("historic", "mine
 _INTERESTING = {
     "abandoned": {"yes"},
     "disused": {"yes"},
-    "building": {"ruins", "abandoned", "bunker"},
+    "building": {"ruins", "abandoned", "bunker", "derelict", "disused", "vacant", "demolished", "razed"},
+    "building:condition": {"derelict", "abandoned", "ruinous", "ruined", "disused", "vacant"},
+    "building:use": {"vacant", "disused", "abandoned", "unoccupied"},
+    "vacant": {"yes"},
+    "derelict": {"yes"},
     "ruins": {"yes"},
     "historic": {"ruins", "mine", "mine_shaft", "mine_adit", "quarry", "bunker", "pillbox", "railway_station"},
     "landuse": {"brownfield"},
@@ -73,6 +79,8 @@ GONE_PREFIXES = ("demolished", "razed", "destroyed")
 
 def gone_as(tags: dict[str, str]) -> str | None:
     """"Demolished" or "Building site" if that's what's mapped here now, else None."""
+    if tags.get("building") in ("demolished", "razed"):
+        return "Demolished"
     for key, value in tags.items():
         if key.split(":", 1)[0] in GONE_PREFIXES and value != "no":
             return "Demolished"
@@ -147,7 +155,7 @@ def classify(tags: dict[str, str], element: str | None = None) -> tuple[str, int
 
     `element` is "node", "way" or "relation" when known; it only changes a few weights.
     """
-    if not_a_place(tags):
+    if not_a_place(tags) or gone_as(tags):
         return None
     verdict = _classify(tags)
     if not verdict:
@@ -173,13 +181,21 @@ def _classify(tags: dict[str, str]) -> tuple[str, int] | None:
     for base in FEATURE_KEYS:
         for state in ("abandoned", "disused"):
             v = tags.get(f"{state}:{base}")
-            if v is None or (base in ("railway", "highway", "power", "waterway", "man_made")
+            if v in (None, "", "no", "false", "0") or (base in ("railway", "highway", "power", "waterway", "man_made")
                              and v in LINEAR_VALUES and not tunnel):
                 continue
             meaningful[f"{state}:{base}"] = v
 
-    if tags.get("building") in ("ruins", "abandoned") or tags.get("ruins") == "yes":
-        return f"OSM: building={tags.get('building', 'ruins')}", STRONG
+    if tags.get("ruins") == "yes":
+        return "OSM: building=ruins", STRONG
+    for key in ("building", "building:condition", "building:use", "derelict", "vacant"):
+        value = tags.get(key)
+        if value not in _INTERESTING[key] or value == "bunker":
+            continue
+        if key in ("vacant", "derelict") and tags.get("building") in (None, "no"):
+            continue
+        weight = MEDIUM if key == "vacant" or value in ("disused", "vacant", "unoccupied") else STRONG
+        return f"OSM: {key}={value}", weight
     if tags.get("abandoned") == "yes":
         return "OSM: abandoned=yes", STRONG
     for k, v in meaningful.items():
@@ -190,8 +206,13 @@ def _classify(tags: dict[str, str]) -> tuple[str, int] | None:
         return f"OSM: {tags['railway']} railway tunnel", STRONG
     for key in _TEXT_KEYS:
         m = _DEAD_WORDS.search(tags.get(key) or "")
-        if m:
-            return f"OSM: {key} says '{m.group(1).lower()}'", MEDIUM
+        if m and not _PAST_OR_NEGATED.search(tags[key][:m.start()]):
+            word = m.group(1).lower()
+            if word in ("vacant", "unoccupied") and (key == "name" or not tags.get("building")):
+                continue
+            if word == "vacant" and re.match(r" (?:land|plot|possession|unit|shop)\b", tags[key][m.end():], re.I):
+                continue
+            return f"OSM: {key} says '{word}'", MEDIUM
     if tags.get("disused") == "yes":
         return "OSM: disused=yes", MEDIUM
     for k, v in meaningful.items():
@@ -229,9 +250,11 @@ def describe_kind(tags: dict[str, str]) -> str:
                 "man_made", "railway", "military", "historic", "landuse"):
         for prefix in ("", "abandoned:", "disused:"):
             v = tags.get(prefix + key)
+            if key == "building" and v in ("vacant", "derelict", "disused", "abandoned"):
+                continue
             if v and v not in ("yes", "ruins"):
                 return v.replace("_", " ")
-    return "structure"
+    return "building" if tags.get("building") in ("vacant", "derelict", "disused", "abandoned") else "structure"
 
 
 def is_candidate(tags) -> bool:

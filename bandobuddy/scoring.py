@@ -106,20 +106,22 @@ def _condition_from(evidence: str) -> str | None:
         return "Closed"
     if re.search(r"\bruin", text):
         return "Ruin"
-    if re.search(r"abandoned|derelict|boarded up|disrepair|dilapidated|poor state of repair", text):
+    if re.search(r"abandoned|derelict|boarded[- ]up|disrepair|dilapidated|poor state of repair", text):
         return "Abandoned"
     if re.search(r"unfinished|partially (?:constructed|built|completed)|part[- ]built|partly built|incomplete dwelling",
                  text):
         return "Unfinished"
-    if re.search(r"never (?:been )?occupied|not been occupied|unoccupied|stood empty|stands? empty|been empty"
+    if re.search(r"never (?:been )?occupied|not been occupied|unoccupied|stood empty|standing empty|stands? empty|been empty"
                  r"|remained empty|uninhabitable|uninhabited|unfit for (?:human )?habitation|couldn't be lived in", text):
+        return "Empty"
+    if "vacant" in text and ("osm:" in text or "state of use" in text):
         return "Empty"
     if "due to close" in text:
         return "Closing"
     m = re.search(r"closed in (\d{4})", text)
     if m:
         return f"Closed {m.group(1)}"
-    if re.search(r"disused|decommission|mothball|out of use|\bclosed\b|vacant|inactive|redundant|\bsurplus\b", text):
+    if re.search(r"not in use|no longer in use|disused|decommission|mothball|out of use|\bclosed\b|vacant|inactive|redundant|\bsurplus\b", text):
         return "Disused"
     if "brownfield" in text:
         return "Brownfield"
@@ -149,6 +151,8 @@ def condition_for(site: dict) -> str:
         return site["gone"]["kind"]
     if site.get("in_use"):
         return site["in_use"]["kind"]
+    if site.get("conflict"):
+        return "Reused" if "new use" in site["conflict"] else "Conflicting evidence"
     members = sorted(members_of(site), key=lambda m: -m["weight"])
     if any(_UNDERGROUND.search(m.get("evidence") or "") for m in members):
         return "Underground"     # whatever else is said of it: "old quarry" undersells galleries to walk
@@ -179,6 +183,8 @@ def describe_osm(evidence: str) -> str:
         key, word = m.groups()
         return f"Its name says '{word}'" if key == "name" else f"Its OpenStreetMap {key} says '{word}'"
     plain = {
+        "OSM: vacant=yes": "OpenStreetMap marks the building as vacant",
+        "OSM: derelict=yes": "OpenStreetMap marks the building as derelict",
         "OSM: building=ruins": "OpenStreetMap maps it as a ruined building",
         "OSM: building=abandoned": "OpenStreetMap maps it as an abandoned building",
         "OSM: abandoned=yes": "OpenStreetMap tags it as abandoned",
@@ -192,6 +198,9 @@ def describe_osm(evidence: str) -> str:
         "OSM: military bunker": "OpenStreetMap maps a military bunker here",
         "OSM: former railway station": "OpenStreetMap maps a former railway station here",
     }
+    state = re.fullmatch(r"OSM: building(?::condition|:use)?=(derelict|vacant|unoccupied|disused|ruinous|ruined|abandoned)", evidence)
+    if state:
+        return f"OpenStreetMap marks the building as {state[1]}"
     for prefix, text in plain.items():
         if evidence.startswith(prefix):
             return text + evidence[len(prefix):]
@@ -277,6 +286,10 @@ def score_site(site: dict) -> tuple[int, list[str]]:
 
     if urbex_hit(site):
         score += 10  # ranking only: an explorable kind of building beats, say, a closed shop unit
+
+    if site.get("conflict"):
+        reasons.insert(0, site["conflict"])
+        score = min(score, WEAK_BELOW - 1)
 
     use = site.get("in_use")
     if use:  # Lady Victoria Colliery was a colliery; it's the National Mining Museum Scotland now
