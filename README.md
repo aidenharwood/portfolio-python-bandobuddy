@@ -96,14 +96,13 @@ The refresh interval (7 days by default) is set in the app's **Data** panel, or 
 
 ## Deploying to the portfolio cluster
 
-This follows the same GitOps flow as the other portfolio apps. A push to `main` runs the tests, builds and pushes `ghcr.io/aidenharwood/portfolio/bandobuddy:<run>` using the shared build action, then updates the image tag in `portfolio-helm-website`, and Argo CD syncs it.
+This follows the same GitOps flow as the other portfolio apps. A push to `main` runs the tests, builds and pushes `ghcr.io/aidenharwood/portfolio/bandobuddy:<run>` using the shared pipeline in `portfolio-games`, then updates the image tag in `portfolio-helm-website`, and Argo CD syncs it.
 
 One-off setup:
 
 1. Copy `deploy/k8s/templates/bandobuddy/` into `portfolio-helm-website/templates/bandobuddy/`. It contains a Deployment in read-only public mode with probes (and the PlanIt and committee-report sources switched on), a 15 Gi `local-path` disk claim, a Service and a Traefik Ingress for `bandobuddy.aidenharwood.uk`.
 2. Point DNS for `bandobuddy.aidenharwood.uk` at the cluster, the same way as the other subdomains.
-3. Add the `GHCR_USERNAME`, `GHCR_PAT` and `GH_PAT` secrets to this repository.
-4. After the first build, make the `portfolio/bandobuddy` package public on GHCR, or give the cluster a pull secret.
+3. Make the `portfolio/bandobuddy` package public on GHCR after the first build, then re-run the failed job. The deploy needs no secrets; [portfolio-games](https://github.com/aidenharwood/portfolio-games#how-it-deploys-without-a-secret) explains how.
 
 The Deployment runs a single replica with the `Recreate` strategy, because SQLite and the extract must only ever be written by one pod.
 
