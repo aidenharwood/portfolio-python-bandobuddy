@@ -8,9 +8,9 @@ bandobuddy builds its own database of the whole country from **OpenStreetMap**, 
 
 ## Features
 
-- **Whole-UK coverage.** Reads the full Geofabrik UK extract (~2.3 GB) locally with pyosmium, the UK's Wikidata entries, and the open registers below.
+- **Whole-UK coverage.** Reads the full Geofabrik UK extract (~2.6 GB) locally with pyosmium, the UK's Wikidata entries, and the open registers below.
 - **Evidence, not scores.** Uses OpenStreetMap lifecycle tags (`abandoned:*`, `disused:*`, ruins, old mines, bunkers, dead railway tunnels), Wikidata state-of-use and closure dates, and wording in Wikipedia intros ("disused", "demolished", "converted to flats").
-- **Stays up to date.** Scheduled refreshes apply OpenStreetMap's daily change files instead of downloading the country again. Places are flagged **NEW** when they appear and dropped when they disappear from the data.
+- **Fresh every day.** Each source is looked at daily and asked only for what's new: OpenStreetMap's change file for the day, Wikidata's latest edits, the day's photos on Geograph, or whether a register has changed at all. Places are flagged **NEW** when they appear and dropped when they disappear from the data.
 - **Resumable.** Crawls survive restarts: downloads resume, and the Wikidata crawl remembers which areas are finished.
 - **Made for phones.** A full-screen map with a draggable bottom sheet (a side panel on wider screens). It asks for your location when it opens (or tap the location button later) to show where you are and list places nearest first, then get directions (in Apple Maps, Google Maps, Waze or whichever app you choose, once or always) or share a link to a place. Your position is an arrow pointing the way you're facing, from the phone's compass (an iPhone asks first, from a tap of the location button), or the way you're heading while you're on the move; a dot when it can't tell. The location button always brings the map back to you; the floating layers button beside it holds the map style and the overlays. A finger anywhere on the sheet moves it, not just its handle: pushing up opens it before the list scrolls, pulling down from the top folds it away. Back closes whatever's open (a place, the filters, the menu) rather than leaving the app, and closing a place puts the map and the list back as they were, so you can look at one after another. In dark mode the street map goes dark too (there's a tick box for it in the layers card), and a phone on its side gets the side panel.
 - **Live map.** Built with Leaflet and OpenStreetMap tiles, with category icons that group into counts when zoomed out and fill in while an update runs. It also has category and source filters (tap one kind to see only that), place search (via Nominatim: Enter goes to the town or postcode, unless you've typed a place's whole name; if your filters hide places where you searched, it says how many and shows them at a tap), [Panoramax](https://panoramax.fr) photos, and CSV/KML/GPX exports.
@@ -26,7 +26,7 @@ flowchart LR
     GF["Geofabrik UK extract<br/>+ daily change files"]
     WD["Wikidata SPARQL<br/>(0.5° boxes, split on timeout)"]
     WP["Wikipedia intros"]
-    OD["Open registers<br/>(Historic England, Canmore, Coflein,<br/>brownfield, schools, Scottish land,<br/>old OS maps, PlanIt and committee reports if switched on)"]
+    OD["Open registers<br/>(Historic England, Canmore, Coflein,<br/>brownfield, schools, Scottish land,<br/>Geograph's captions, old OS maps, PlanIt and<br/>committee reports if switched on)"]
   end
   subgraph App["bandobuddy container"]
     UP["Updater<br/>one thread per source,<br/>scheduled + resumable"]
@@ -36,7 +36,7 @@ flowchart LR
   UI["Browser<br/>Leaflet map"]
   PX["Panoramax"]
   NM["Nominatim"]
-  GF -->|pyosmium, 3 passes| UP
+  GF -->|pyosmium| UP
   WD --> UP
   WP --> UP
   UP --> DB
@@ -44,12 +44,15 @@ flowchart LR
   WEB <--> UI
   WEB -->|cached| PX
   WEB -->|cached, 1 req/s| NM
+  OV["Overpass"]
+  OV -->|where changed outlines are| UP
 ```
 
 Some implementation details:
 
-- **Three-pass PBF read.** Tagged objects first, then the member ways of matching relations, then only the nodes those ways need. This places every way and relation without a multi-GB node-location index. The nodes those outlines use (millions, for the UK) are held as a sorted array of ids with their positions in arrays alongside, about 24 bytes a node rather than the 200 a dictionary of tuples takes, so a whole-UK build fits comfortably in the container's memory.
-- **Adaptive Wikidata crawl.** The UK is covered in half-degree boxes. Any box that times out or truncates its results is split into four, and the split layout is reused next time.
+- **Daily changes, not daily downloads.** After the first run a day's refresh is a few MB. See [What a day's refresh asks for](#what-a-days-refresh-asks-for).
+- **A whole country in 600 MB.** The full OpenStreetMap read (the first run, when the rules for what counts change, and every 90 days) filters objects in pyosmium's own code before Python sees them, then fetches only the nodes its outlines need. pyosmium's id filter takes 1.5 GB for ids scattered over the whole of OpenStreetMap, however few, so they're looked for a range at a time. It never runs at the same time as a rebuild of the map, which needs as much again, so both fit in the 2 GB the public site has.
+- **Adaptive Wikidata crawl.** The UK is covered in half-degree boxes, the first time and once a month. Any box that times out or truncates its results is split into four, and the split layout is reused next time. In between, Wikidata's index of edit times says which of the UK's items have been edited, and only those are read.
 - **Merging.** OSM elements and Wikidata items are merged into sites using a spatial grid, distance limits and name similarity. Sites are rebuilt from the raw items after every step, so changing the scoring rules never needs a re-crawl.
 - **Hardened web server.** It checks every request's Host header against an allow-list (protecting local copies from DNS rebinding) and only accepts same-origin JSON on POST requests. On SIGTERM it pauses any running update so the next container carries on.
 - **Tests.** An offline suite uses fakes for every upstream service, plus a hand-written OSM file read by the real pyosmium.
@@ -89,11 +92,11 @@ docker build --target test .
 | `BANDOBUDDY_PUBLIC` | off | Read-only mode for visitors: update and settings controls are hidden and refused |
 | `BANDOBUDDY_ALLOWED_HOSTS` | *(none)* | Comma-separated public hostnames the site is served on, e.g. `bandobuddy.example.org` (IP addresses and local names are always allowed) |
 | `BANDOBUDDY_NO_AUTO_UPDATE` | off | Don't refresh the data on a schedule |
-| `BANDOBUDDY_PLANIT` | off (on in `run.bat`) | Also sweep UK PlanIt weekly for demolition applications (see below) |
-| `BANDOBUDDY_COMMITTEES` | off (on in `run.bat`) | Also read councils' planning committee reports weekly (see below) |
+| `BANDOBUDDY_PLANIT` | off (on in `run.bat`) | Also ask UK PlanIt for planning applications (see below) |
+| `BANDOBUDDY_COMMITTEES` | off (on in `run.bat`) | Also read councils' planning committee reports (see below) |
 | `BANDOBUDDY_NHS_ESTATES` | off | Also read NHS England's estates return for empty NHS sites (see below: its file host asks robots to stay away) |
 
-The refresh interval (7 days by default) is set in the app's **Data** panel, or with `bandobuddy update` from any scheduler. `/healthz` returns `{"ok": true, ...}` for container and Kubernetes health checks.
+The refresh interval (a day by default) is set in the app's **Data** panel, or with `bandobuddy update` from any scheduler. `/healthz` returns `{"ok": true, ...}` for container and Kubernetes health checks.
 
 ## Deploying to the portfolio cluster
 
@@ -208,6 +211,8 @@ Wi-Fi is set to a *Private* network.
 | [Vacant and Derelict Land Survey](https://www.gov.scot/publications/the-scottish-vacant-and-derelict-land-survey-site-register/) | Scotland | OGL v3 | Derelict sites and empty buildings, what they used to be and since when |
 | [Care Quality Commission](https://www.cqc.org.uk/about-us/transparency/using-cqc-data) closed locations | England | OGL v3 | Care homes and hospitals that closed, with nothing registered at the address since |
 | [Historical Railways Estate](https://nationalhighways.co.uk/our-work/historical-railways-estate/about-the-hre/) (National Highways) | Great Britain | Published by National Highways | Tunnels and viaducts on railway lines closed long ago |
+| [Buildings at Risk Register](https://www.buildingsatrisk.org.uk/) (Historic Environment Scotland) | Scotland | OGL v3 | Listed and other old buildings, mostly vacant, with their condition (as of 2024) |
+| [Geograph](https://www.geograph.org.uk/) photo captions | UK | CC BY-SA 2.0 | Buildings photographed and captioned as derelict, abandoned, empty or burnt out |
 | [MOD disposals](https://www.gov.uk/government/publications/disposal-database-house-of-commons-report) | UK | OGL v3 | Barracks, airfields, ranges and depots the Ministry of Defence has given up or is giving up |
 | [Old OS maps (GB1900)](https://www.visionofbritain.org.uk/data/#tabgb1900), via the [National Library of Scotland](https://maps.nls.uk/projects/os1900/) | Great Britain | CC BY-SA 4.0 | What the six-inch maps of 1888-1913 called old, disused or in ruins, and lime works, kilns, engine houses and chimneys |
 | [NHS estates return (ERIC)](https://digital.nhs.uk/data-and-information/publications/statistical/estates-returns-information-collection) (optional, off by default) | England | OGL v3 | NHS sites standing wholly or mostly empty |
@@ -224,6 +229,24 @@ Every register is fetched with its own updater, so one being slow or down never 
 each can be refreshed or paused on its own from the **Data** panel. A complete update takes whatever it didn't
 see as gone from the source, unless it saw nothing at all: that's an update gone wrong, not a source emptied
 overnight, so nothing's taken as gone.
+
+### What a day's refresh asks for
+
+| Source | Each day | The whole again |
+|---|---|---|
+| OpenStreetMap | The day's change file (a few MB), and one Overpass query for where the changed outlines are | Every 90 days |
+| Wikidata | What's been edited since, six hours at a time, then those items | Monthly |
+| Geograph | The day's new and edited captions (about 100 KB) | Never |
+| Heritage at Risk, brownfield, schools, railways, Scottish land | Whether it's changed: one or two requests, and the file only if it has | When it changes, or monthly |
+| Canmore, Coflein | Records edited since | Monthly |
+| CQC, MOD disposals | Which file is the latest | When there's a new one |
+| Crown disclaimers | The latest page of notices | Never |
+| PlanIt | Applications made and decided in the last fortnight, and a dozen houses looked up again | Monthly, for its short lists |
+| Committee reports | One search per council, of the last few weeks' papers | Never |
+| Buildings at Risk, old OS maps | Nothing: they aren't kept up. Looked at monthly and every 90 days | |
+
+Everything's read whole once a month even where nothing's changed, because how good a lead is fades with time, and
+again after an update to bandobuddy that changes how the registers are read.
 
 **Closed schools.** The Department for Education's register lists every school in England, open or closed, in
 one daily download (about 65 MB, read as it arrives rather than saved). A closed school only counts if it shut
@@ -254,6 +277,22 @@ places. The files are read again only when CQC publishes new ones.
 ago (the Historical Railways Estate) and publishes a list of the structures with grid references. Its tunnels and
 viaducts are kept, about 150 and 90, but not the road bridges. Those on a line that's a cycle path now are weaker
 leads. Many of the tunnels are sealed or partly filled in, and the list doesn't say which.
+
+**Scotland's Buildings at Risk.** Historic Environment Scotland's register of listed and other old buildings that are
+vacant and falling into disrepair: about 2,200, each with its condition, who's in it, and dated notes from inspections.
+It was paused in 2024 and isn't kept up, so a building last noted more than five years ago counts for less, and more
+than ten, less again. Vacant ones count as *Derelict or empty* while their last note is recent. Doocots, bridges and
+tombs are weak leads, and those being restored are hidden as such.
+
+**Photos on Geograph.** Geograph has a photo of nearly every square kilometre of Britain and Ireland, 8.7 million, each
+captioned and dated by the person who took it, usually placed to ten metres: "Derelict farmhouse, Kyre Green". No
+register has most of those. bandobuddy reads the captions, which Geograph publishes for download (not the photos: each
+place links to its photo, and names who took it), and keeps about 20,000 places whose caption calls a building derelict,
+abandoned, empty, boarded up, burnt out or ruined. A caption says what was there that day, so photos from the last five
+years are good leads and older ones weak. So are barns and roofless crofts, of which there are a great many, and places
+where only a tag or the description says so: about one in three of those is of something in the background. The first run
+reads about 600 MB, in a minute or two; after that it's each day's changes. Captions are CC BY-SA 2.0: credit Geograph
+and the photographer, and share alike.
 
 **The MOD's disposals.** The Ministry of Defence gives Parliament a list of the sites it's disposing of, each with the
 year it's released: barracks, airfields, ranges, depots and officers' messes. The list has no positions, so each is
@@ -291,17 +330,19 @@ demolish something described as derelict, dilapidated, disused, vacant, redundan
 empty or former, and for any application that calls the building itself derelict, dilapidated, ruinous, fire damaged
 or abandoned (a derelict chapel up for conversion is still standing): those made in the last fortnight, then
 decisions in the last fortnight on any made earlier. That's usually one page each, a minute apart (longer if PlanIt
-asks to wait), and it runs weekly, building up a picture rather than copying the archive. Separately, it asks each
-time for every application about a house begun and never finished, or never lived in ("partially built dwelling",
+asks to wait), building up a picture rather than copying the archive. Separately, it asks (in full the first time and once
+a month, and for the last fortnight's in between) for every application about a house begun and never finished, or never lived in ("partially built dwelling",
 "never occupied"), or one that can't be lived in ("demolish existing uninhabitable house", "condemned as unfit for
 habitation"): about 240 since 2000, a single page. It also asks for every application to live in a caravan on the plot
 while the house is renovated, about 500 and two pages, leaving out holiday parks, Traveller sites and houses being
-knocked down and replaced. That's how 3 Segensworth Road, Titchfield turns up: a caravan "whilst the property is
+knocked down and replaced. And for buildings that have burned, in the last five years ("replacement of dwelling
+destroyed by fire", "burnt out"), about 900: shown as *Fire damaged*, good leads until they're rebuilt, or weaker if the
+application is to repair them. A burnt garage, roof or extension doesn't count. That's how 3 Segensworth Road, Titchfield turns up: a caravan "whilst the property is
 being renovated" in 2018, empty since, and approved for demolition in 2024. Most such renovations are finished, so
 these are weaker leads, fading like any approval, but a year and a half on each house (not one that was to be knocked down anyway) is looked up again, by where it
 is, for anything applied for at the same address since. If someone has since applied to knock it down or replace it,
 or to do it up all over again a year and a half on, the work never got done, and it becomes a good lead (a weaker one again if knocking it down
-was approved more than three years ago). Those look-ups are a request a minute too: up to 90 a run, the newest
+was approved more than three years ago). Those look-ups are a request a minute too: up to 90 a week, so a dozen a day, the newest
 applications first, and each house again only every six months, with what's found kept in `planit_later.json` in the
 data folder. Derelict barns up for conversion, of which there are a great
 many, and unfinished houses (most are self-builds that were finished later) are weaker leads too. A description that
@@ -320,7 +361,7 @@ into three or more flats, and applied for again a year and a half or more later,
 Belbins near Romsey, was built in 2004 and never lived in: approved for conversion in 2019 and in 2023, and applied
 for again in 2025. People revise their plans for houses they still live in, so it's a weak lead on its own, a little
 stronger when two approvals have lapsed. A house split in two, or a scheme sent in again a few months on, doesn't
-count. These houses (a hundred or so) are looked up again like the ones being done up, in the same 90 a run: in 2026
+count. These houses (a hundred or so) are looked up again like the ones being done up, in the same 90 a week: in 2026
 came an application to knock Golden Hill down and build 57 homes, which makes it a good lead.
 
 ### Planning committee reports
@@ -351,10 +392,10 @@ redundant for more than twenty years, with the buildings in a poor state of repa
 fencing" (boat building until about 1990, car repairs until 1993).
 
 The first run goes back to 2016, one search per planning committee. After that it asks for the last few weeks'
-papers each week, one search per council. Councils are separate websites, so eight are asked at once, each a
+papers each day, one search per council. Councils are separate websites, so eight are asked at once, each a
 request a second. Which reports it has read is kept in `committee_reports.json` in the data folder, so nothing is
-read twice. A council that turns a request away is skipped until the next run, and the **Data** panel says how many
-did: councils increasingly put a check for browsers in front of these sites, which bandobuddy doesn't try to get past.
+read twice. A council that turns a request away is left alone for longer each time, up to four weeks, and the **Data** panel
+says how many have: councils increasingly put a check for browsers in front of these sites, which bandobuddy doesn't try to get past.
 When a report's address can't be found, what it said is kept and the address looked up again each run for two
 months. Reports more than five years old
 count for less, and more than ten years old are weak leads, as the building may have been done up or knocked down
@@ -488,7 +529,8 @@ site or a disclaimed freehold alone won't qualify.
   vacancy or a description. A disused shop inside a building is insufficient.
 - Wikidata can explicitly describe a site's state of use. Planning reports and applications can
   describe a derelict building. The Scottish survey distinguishes vacant buildings from vacant
-  land, and NHS estates returns distinguish wholly unoccupied sites from partly empty ones.
+  land, and NHS estates returns distinguish wholly unoccupied sites from partly empty ones. A Geograph
+  caption can call a building derelict, and Scotland's Buildings at Risk Register says which are vacant.
 - At rebuild time, evidence dated more than five years ago is left out of this filter. Undated
   evidence still counts. OpenStreetMap check or survey dates take priority over edit dates.
   A recent edit might just correct a spelling. No result confirms present occupancy.
@@ -573,7 +615,9 @@ public copy (`BANDOBUDDY_PUBLIC`) accepts from visitors, at most 30 reports an h
   comes from the Environment Agency, the Scottish Government and the Welsh Government (Open Government Licence).
 - Closed care homes and hospitals, the MOD's disposals and empty NHS sites contain public sector information
   from the Care Quality Commission, the Ministry of Defence and NHS England, licensed under the Open Government
-  Licence v3.0. The Historical Railways Estate list is published by National Highways.
+  Licence v3.0. Photo captions are © Geograph Britain and Ireland's contributors, CC BY-SA 2.0. The Buildings at Risk
+  Register contains Historic Environment Scotland and OS data © Historic Environment Scotland and Crown Copyright and
+  database right, licensed under the Open Government Licence v3.0. The Historical Railways Estate list is published by National Highways.
 - Planning committee reports are quoted a sentence at a time from councils' own papers, with a link to each.
   Postcodes are located with [postcodes.io](https://postcodes.io) (ONS data, OGL).
 - The app queries these community services politely: one Wikidata query at a time with pauses, Nominatim at most once a second, and repeat look-ups cached.
@@ -592,7 +636,9 @@ python -m unittest discover -s tests -t .
 
 Layout:
 
-- `bandobuddy/osm.py` · `extract.py`: reading and updating the OpenStreetMap extract
+- `bandobuddy/osm.py` · `extract.py`: the OpenStreetMap extract, and each day's changes to it
+- `bandobuddy/opendata.py` · `registers.py` · `geograph.py` · `committees.py` · `gazette.py`: the open registers, and how their records are judged
+- `bandobuddy/seen.py`: what each source looked like last time, so a daily look is cheap
 - `bandobuddy/wikidata.py`: the Wikidata crawl and Wikipedia intros
 - `bandobuddy/sites.py` · `scoring.py`: merging and scoring
 - `bandobuddy/updater.py`: scheduled, resumable updates

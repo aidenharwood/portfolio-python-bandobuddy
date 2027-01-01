@@ -1,8 +1,8 @@
-"""Get the Geofabrik UK extract onto disk and keep it current.
+"""Get the Geofabrik UK extract onto disk, and the changes to it since.
 
-First run downloads the whole file (~2.3 GB; resumable, checked against Geofabrik's .md5). After
-that, the daily change files Geofabrik publishes are applied to it, which is a few MB a day
-instead of another full download.
+The first run downloads the whole file (~2.3 GB; resumable, checked against Geofabrik's .md5) for osm.py to read.
+After that, each day's change file, a few MB, is read straight into the database: the extract itself isn't touched
+again until the whole of it needs reading.
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import hashlib
 import json
 import threading
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import requests
 
@@ -18,6 +18,7 @@ from .config import USER_AGENT
 from .osm import Cancelled
 
 CHUNK = 1 << 20
+TOO_OLD_DAYS = 45         # an extract older than this is downloaded again rather than caught up by its changes
 Progress = Callable[[str, int, "int | None"], None]
 
 
@@ -82,60 +83,45 @@ def _published_md5(url: str, session: requests.Session) -> str | None:
     return None
 
 
-def data_timestamp(pbf: Path) -> str | None:
-    """When the extract's data was last brought up to date (ISO string), if it says."""
-    try:
-        from osmium.replication.utils import get_replication_header
-
-        ts = get_replication_header(str(pbf)).timestamp
-        return ts.isoformat(timespec="seconds") if ts else None
-    except Exception:
-        return None
-
-
-def refresh(url: str, dest: Path, session: requests.Session, progress: Progress = _noop,
-            cancel: threading.Event | None = None, log: Callable[[str], None] = print) -> str:
-    """Make sure dest exists and is current. Returns 'downloaded', 'updated' or 'current'."""
-    if not dest.exists():
-        download(url, dest, session, progress, cancel)
-        return "downloaded"
-    try:
-        return _apply_updates(dest, progress, cancel)
-    except Cancelled:
-        raise
-    except Exception as exc:  # updates missing/too old/corrupt: a fresh download always works
-        log(f"  could not apply updates ({type(exc).__name__}: {exc}); downloading a fresh copy instead")
-        dest.with_name(dest.name + ".updating.pbf").unlink(missing_ok=True)
-        download(url, dest, session, progress, cancel)
-        return "downloaded"
-
-
-def _apply_updates(dest: Path, progress: Progress, cancel: threading.Event | None) -> str:
-    from osmium.replication.server import ReplicationServer
+def replication(pbf: Path) -> tuple[str, int] | None:
+    """Where the extract's changes are published, and the last one it has in it: (address, number)."""
     from osmium.replication.utils import get_replication_header
 
-    header = get_replication_header(str(dest))
-    if not header.url or header.sequence is None:
-        raise ValueError("extract has no update information")
-    tmp = dest.with_name(dest.name + ".updating.pbf")
-    changed = False
-    server = ReplicationServer(header.url)
+    try:
+        header = get_replication_header(str(pbf))
+    except Exception:       # not a file it can read: a download cut short, say
+        return None
+    return (header.url, header.sequence) if header.url and header.sequence is not None else None
+
+
+class TooOld(Exception):
+    """The changes since aren't all published any more: start again from a fresh extract."""
+
+
+def changes_since(url: str, sequence: int, cancel: threading.Event | None = None,
+                  most: int = 60) -> Iterator[tuple[int, int, str | None, bytes, str]]:
+    """Each change file published after number `sequence`: its number, the latest there is, when that's up to, the file,
+    and its format. Geofabrik publishes one a day, a few MB for the UK."""
+    from osmium.replication.server import ReplicationServer
+
+    server = ReplicationServer(url)
     try:
         server.set_request_parameter("headers", {"User-Agent": USER_AGENT})
         latest = server.get_state_info()
         if latest is None:
-            raise ValueError("update server unavailable")
-        seq = header.sequence
-        while seq < latest.sequence:
+            raise RuntimeError("OpenStreetMap's change files aren't available just now")
+        if latest.sequence - sequence > most:
+            raise TooOld(f"{latest.sequence - sequence} change files behind")
+        as_of = latest.timestamp.isoformat(timespec="seconds") if latest.timestamp else None
+        for number in range(sequence + 1, latest.sequence + 1):
             if cancel and cancel.is_set():
                 raise Cancelled()
-            progress("Applying map updates", seq - header.sequence, latest.sequence - header.sequence)
-            result = server.apply_diffs_to_file(str(dest), str(tmp), seq + 1, max_size=512)
-            if result is None:
-                break
-            tmp.replace(dest)
-            changed = True
-            seq = result[0]
+            try:
+                data = server.get_diff_block(number)
+            except requests.HTTPError as exc:
+                if exc.response is not None and exc.response.status_code in (404, 410):
+                    raise TooOld(f"change file {number} isn't there any more")
+                raise
+            yield number, latest.sequence, as_of, data, server.diff_type
     finally:
         server.close()
-    return "updated" if changed else "current"

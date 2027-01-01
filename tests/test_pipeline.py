@@ -210,7 +210,9 @@ class UpdaterTests(unittest.TestCase):
             "</osm>", '<node id="5" version="1" timestamp="2024-01-01T00:00:00Z" lat="51.45" lon="-0.15">'
                       '<tag k="historic" v="pillbox"/><tag k="name" v="New Pillbox"/></node></osm>').encode()
         from tests.fakes import wd_item
-        session.wikidata.append(wd_item("Q9", "Lost Colliery", -900, -900, "colliery"))
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        session.wikidata.append(wd_item("Q9", "Lost Colliery", -900, -900, "colliery", edited=now))
+        up.store.set_setting("seen_wikidata", None)   # a month later: the whole of Wikidata again
         (tmp / "test-area.osm").unlink()  # no update information in a test file: forces a fresh download
         up.run("osm")
         up.run("wikidata")
@@ -265,6 +267,7 @@ class UpdaterTests(unittest.TestCase):
         up = make_updater(tmp)
         up.run("wikidata")
         before = len(up.store.active_wd())
+        up.store.set_setting("seen_wikidata", None)
         crawl = up.store.start_crawl("wikidata")         # ...and stopped there
         up.store.set_crawl_status(crawl["id"], "running")
         up.run("wikidata")
@@ -279,9 +282,11 @@ class UpdaterTests(unittest.TestCase):
         up.run("wikidata")
         before = len(up.store.active_wd())
         session.wikidata.clear()                         # it answers, with nothing at all
+        up.store.set_setting("seen_wikidata", None)
         up.run("wikidata")
         self.assertEqual(len(up.store.active_wd()), before)
         self.assertEqual(up.store.last_finished("wikidata")["status"], "failed")
+        self.assertIsNone(up.store.get_setting("seen_wikidata"))      # so the next one reads the whole again
 
     def test_wikidata_resumes_after_pause(self):
         tmp = Path(tempfile.mkdtemp())
@@ -324,7 +329,7 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(up.due_sources(), [])
         old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat(timespec="seconds")
         with up.store.connect() as db:
-            db.execute("UPDATE crawls SET finished_at = ? WHERE source = 'osm'", (old,))
+            db.execute("UPDATE crawls SET started_at = ?, finished_at = ? WHERE source = 'osm'", (old, old))
         self.assertEqual(up.due_sources(), ["osm"])
         up.store.set_setting("update_days", 10)
         self.assertEqual(up.due_sources(), [])

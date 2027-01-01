@@ -4,6 +4,7 @@
 - NHS estates (ERIC): NHS sites standing wholly or mostly empty
 - National Highways' Historical Railways Estate: tunnels and viaducts on closed railway lines
 - The MOD's disposals: barracks, airfields and depots being given up
+- Scotland's Buildings at Risk Register: listed and other old buildings, vacant and falling into disrepair
 
 Each keeps what it last read in the data folder, so a file that hasn't changed isn't read again, and places
 found from an address aren't looked up twice.
@@ -11,6 +12,7 @@ found from an address aren't looked up twice.
 from __future__ import annotations
 
 import csv
+import html
 import io
 import json
 import re
@@ -26,7 +28,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from . import geocode
+from . import geocode, seen
 from .config import USER_AGENT
 from .geo import bng_to_wgs84, grid_ref_to_bng
 from .osm import Cancelled
@@ -107,14 +109,14 @@ def _records(rows, must_have: str) -> list[dict]:
     return [dict(zip(head, r)) for r in rows[at + 1:] if any(x.strip() for x in r)]
 
 
-def _link(session: requests.Session, page: str, pattern: str) -> str:
-    """A file linked from a publication page (its name changes with every edition)."""
+def _links(session: requests.Session, page: str, *patterns: str) -> list[str]:
+    """Files linked from a publication page (their names change with every edition), from one look at it."""
     resp = session.get(page, headers=HEADERS, timeout=TIMEOUT)
     resp.raise_for_status()
-    m = re.search(pattern, resp.text)
-    if not m:
+    found = [re.search(pattern, resp.text) for pattern in patterns]
+    if not all(found):
         raise RuntimeError(f"{page} doesn't link the file any more")
-    return urljoin(page, m.group(1).replace("&amp;", "&"))
+    return [urljoin(page, m.group(1).replace("&amp;", "&")) for m in found]
 
 
 class Kept:
@@ -199,8 +201,8 @@ class CqcClosures:
                  data_dir: Path | None = None) -> Iterator[dict]:
         kept = Kept(data_dir, "cqc_closures")
         progress("looking for this month's files", 0, None)
-        closed_url = _link(session, self.page, r'href="([^"]+Deactivated_Locations\.ods)"')
-        active_url = _link(session, self.page, r'href="([^"]+CQC_directory\.csv)"')
+        closed_url, active_url = _links(session, self.page, r'href="([^"]+Deactivated_Locations\.ods)"',
+                                        r'href="([^"]+CQC_directory\.csv)"')
         rows = kept.fresh(f"{closed_url} {active_url} v{self.version}")
         if rows is None:
             progress("reading CQC's closed locations (about 30 MB)", 0, None)
@@ -361,22 +363,25 @@ class RailwayEstate:
     kinds = ("Tunnel", "Viaduct")
 
     def __call__(self, session: requests.Session, progress: Progress, cancel=None,
-                 data_dir: Path | None = None) -> Iterator[dict]:
+                 state: dict | None = None) -> Iterator[dict]:
         progress("reading the list of structures", 0, None)
-        resp = session.get(self.url, headers=HEADERS, timeout=TIMEOUT)
+        resp = session.get(self.url, headers={**HEADERS, **seen.conditional(state)}, timeout=TIMEOUT)
+        if resp.status_code == 304:
+            raise seen.Unchanged()
         resp.raise_for_status()
+        seen.check(state, resp.headers.get("ETag"))
         try:     # the list carries no dates of its own: when it was last changed is the nearest
             updated = parsedate_to_datetime(resp.headers.get("Last-Modified")).date().isoformat()
         except (TypeError, ValueError):
             updated = None
-        seen = set()
+        listed = set()
         for r in _records(xlsx_rows(resp.content), "StructureType"):
             kind = (r.get("StructureType") or "").strip()
             grid = grid_ref_to_bng(r.get("OSReference") or "")
             ref = (r.get("EPIMRef") or "").strip() or f"{r.get('ELR')}-{r.get('Mileage')}-{r.get('Chainage')}"
-            if kind not in self.kinds or not grid or ref in seen:
+            if kind not in self.kinds or not grid or ref in listed:
                 continue
-            seen.add(ref)
+            listed.add(ref)
             lat, lng = bng_to_wgs84(*grid)
             yield {"ref": ref, "name": (r.get("Name") or "").strip(), "kind": kind.lower(),
                    "line": (r.get("ELR.LineName") or "").strip(), "path": (r.get("RPL or Sustrans?") or "").strip(),
@@ -405,22 +410,27 @@ class MoDisposals:
                  data_dir: Path | None = None) -> Iterator[dict]:
         kept = Kept(data_dir, "mod_disposals")
         places = dict(kept.data.get("places") or {})
-        url = _link(session, self.page, r'href="([^"]+\.ods)"')
+        [url] = _links(session, self.page, r'href="([^"]+\.ods)"')
+        rows = kept.fresh(url)
+        if rows is not None and not kept.data.get("waiting"):      # this edition's been read, and every site found
+            progress("MOD sites", len(rows), len(rows))
+            yield from rows
+            return
         day = re.search(r"/(20\d\d)(\d\d)(\d\d)_", url)          # "20250812_House_of_Commons_Report_.ods"
         reported = f"{day.group(1)}-{day.group(2)}-{day.group(3)}" if day else None
         resp = session.get(url, headers=HEADERS, timeout=TIMEOUT)
         resp.raise_for_status()
         records = _records(ods_stream(io.BytesIO(resp.content), _first_sheet(resp.content)), "Primary Establishment Name")
-        rows, seen, searching = [], set(), True
+        rows, listed, searching = [], set(), True
         for n, r in enumerate(records):
             _stop(cancel)
             progress("finding each MOD site", n, len(records))
             ref = (r.get("ID") or "").strip()
             parcel = (r.get("Primary Parcel Name") or "").strip()
             same = ((r.get("Primary Establishment Name") or "").strip().upper(), parcel.upper())
-            if not ref or same in seen or (MOD_LAND.search(parcel) and not MOD_BUILDINGS.search(parcel)):
+            if not ref or same in listed or (MOD_LAND.search(parcel) and not MOD_BUILDINGS.search(parcel)):
                 continue
-            seen.add(same)
+            listed.add(same)
             if ref not in places and searching:
                 try:
                     places[ref] = self._place(session, r)
@@ -434,7 +444,7 @@ class MoDisposals:
                          "year": (r.get("Disposal From") or "").strip(), "town": (r.get("Town") or "").strip(),
                          "county": (r.get("County") or "").strip(), "area_ha": (r.get("Total Area (ha)") or "").strip(),
                          "reported": reported, "lat": places[ref][0], "lng": places[ref][1]})
-        kept.keep(url, rows, places=places)
+        kept.keep(url, rows, places=places, waiting=not searching)
         yield from rows
 
     @staticmethod
@@ -451,3 +461,71 @@ class MoDisposals:
 def _first_sheet(data: bytes) -> str:
     root_names = re.findall(rb'table:name="([^"]+)"', zipfile.ZipFile(io.BytesIO(data)).read("content.xml")[:200000])
     return root_names[0].decode("utf-8") if root_names else ""
+
+
+# -- Scotland's Buildings at Risk Register ---------------------------------------------------------------
+
+class BuildingsAtRisk:
+    """Historic Environment Scotland's Buildings at Risk Register: about 2,200 buildings, mostly listed or in
+    conservation areas, mostly vacant, each with its condition, position and dated notes. It was paused in 2024 and
+    isn't kept up since, so each building's last note says how old the news is.
+
+    One spreadsheet, behind a button on HES's downloads page rather than a link: a form that has to be sent back as
+    the page gave it."""
+
+    page = "https://portal.historicenvironment.scot/downloads/barr"
+
+    def __call__(self, session: requests.Session, progress: Progress, cancel=None,
+                 state: dict | None = None) -> Iterator[dict]:
+        progress("downloading the register", 0, None)
+        resp = session.get(self.page, headers=HEADERS, timeout=TIMEOUT)
+        resp.raise_for_status()
+        action, form = self._form(resp.text)
+        _stop(cancel)
+        with session.post(urljoin(self.page, action), data=form, headers=HEADERS, timeout=TIMEOUT,
+                          stream=True) as file:
+            file.raise_for_status()
+            if "spreadsheet" not in file.headers.get("Content-Type", ""):
+                raise RuntimeError("The Buildings at Risk download isn't a spreadsheet any more")
+            seen.check(state, f"{file.headers.get('Content-Disposition')} {file.headers.get('Content-Length')}")
+            data = b"".join(file.iter_content(1 << 16))
+        rows = _records(xlsx_rows(data), "Category Of Risk Text")
+        for n, r in enumerate(rows):
+            if n % 500 == 0:
+                _stop(cancel)
+                progress("reading the register", n, len(rows))
+            try:
+                lat, lng = bng_to_wgs84(float(r["X Coord"]), float(r["Y Coord"]))
+            except (KeyError, ValueError):
+                continue
+            yield {**r, "lat": lat, "lng": lng}
+
+    @staticmethod
+    def _form(page: str) -> tuple[str, dict]:
+        """Where the page's form goes, and what it sends: Oracle APEX's own fields, and which dataset's wanted."""
+        inputs = {}
+        for tag in re.findall(r"<input[^>]+>", page):
+            name = re.search(r'\b(?:id|data-for)="([^"]+)"', tag)
+            value = re.search(r'\bvalue="([^"]*)"', tag)
+            if name:
+                key = f"check:{name.group(1)}" if "data-for=" in tag else name.group(1)
+                inputs[key] = html.unescape(value.group(1)) if value else ""
+        action = re.search(r'<form action="([^"]+)"[^>]*id="wwvFlowForm"', page)
+        if not action or "check:DATASET" not in inputs:
+            raise RuntimeError("The Buildings at Risk download page has changed")
+        wanted = {"pageItems": {"itemsToSubmit": [{"n": "DATASET", "v": "BARR", "ck": inputs["check:DATASET"]}],
+                                "protected": inputs.get("pPageItemsProtected", ""), "rowVersion": "",
+                                "formRegionChecksums": []},
+                  "salt": inputs.get("pSalt", "")}
+        return "/apex/" + html.unescape(action.group(1)), {
+            "p_flow_id": inputs.get("pFlowId", ""), "p_flow_step_id": inputs.get("pFlowStepId", ""),
+            "p_instance": inputs.get("pInstance", ""), "p_debug": "", "p_request": "", "p_reload_on_submit": "S",
+            "p_page_submission_id": inputs.get("pPageSubmissionId", ""), "p_json": json.dumps(wanted)}
+
+
+def excel_day(value: str) -> str | None:
+    """Excel's count of days as a date: "45166" -> "2023-08-28"."""
+    try:
+        return (date(1899, 12, 30) + timedelta(days=int(float(value)))).isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return None

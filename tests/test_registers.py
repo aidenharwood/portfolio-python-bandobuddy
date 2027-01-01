@@ -260,7 +260,7 @@ HRE = [["ELR", "ELR.LineName", "RPL or Sustrans?", "StructureType", "Status", "O
 class RailwayEstateTests(unittest.TestCase):
     def test_tunnels_and_viaducts(self):
         site = Site({"HRE+structures.xlsx": Resp(xlsx(HRE), headers={"Last-Modified": "Tue, 03 Jun 2025 09:00:00 GMT"})})
-        rows = list(registers.RailwayEstate()(site, nothing, data_dir=None))
+        rows = list(registers.RailwayEstate()(site, nothing))
         self.assertEqual([r["ref"] for r in rows], ["E1", "E2"])
         tunnel, viaduct = map(opendata._railway_estate, rows)
         self.assertEqual((tunnel["kind"], tunnel["weight"]), ("railway tunnel", 26))
@@ -365,8 +365,9 @@ class ReportedTests(unittest.TestCase):
         canmore = opendata._canmore({"CANMOREID": 7, "NMRSNAME": "BRATTON ROC POST", "SITETYPE": "OBSERVATION POST",
                                      "ENTRYDATE": 946684800000, "LASTUPDATE": 1557792000000})
         self.assertEqual(canmore["dates"], [("recorded", "2000-01-01"), ("record updated", "2019-05-14")])
-        har = opendata._har({"HeritageCa": "Listed Building", "EntryName": "Mill", "List_Entry": 1000001})
-        self.assertEqual(har["dates"], [("on the register in", str(opendata.HAR_YEAR))])
+        har = opendata._har({"HeritageCa": "Listed Building", "EntryName": "Mill", "List_Entry": 1000001,
+                              "year": 2026})
+        self.assertEqual(har["dates"], [("on the register in", "2026")])
         nhs = opendata._nhs_estate({"ref": "RX1", "name": "Ward Block", "trust": "T", "whole": True, "unoccupied_m2": 1,
                                     "floor_m2": 1, "year": "2024/25"})
         self.assertEqual(nhs["dates"], [("estates return for the year to", "2025-03-31")])
@@ -431,7 +432,7 @@ class ReportedTests(unittest.TestCase):
         store.upsert_osm([{"osm_id": "way/1", "lat": 51, "lng": -1, "tags": {"building": "ruins"}, "edited": "2021-03-03"}],
                          "2026-01-01")
         store.upsert_osm([{"osm_id": "way/1", "lat": 51, "lng": -1, "tags": {"building": "ruins"}}], "2026-02-01")
-        self.assertEqual(store.active_osm()[0]["edited"], "2021-03-03")       # not lost to a read that didn't say
+        self.assertEqual(list(store.active_osm())[0]["edited"], "2021-03-03")       # not lost to a read that didn't say
         store.upsert_od([{"dataset": "planit", "ref": "A/1", "name": "x", "lat": 51, "lng": -1, "kind": "house",
                           "evidence": "e", "weight": 5, "reported": "2019-01-02", "reported_as": "decided"}], "2026-01-01")
         row = store.active_od("planit")[0]
@@ -490,9 +491,9 @@ class BestSpotsTests(unittest.TestCase):
 
 class DatasetTests(unittest.TestCase):
     def test_registered_and_remembering(self):
-        for key in ("care_closures", "nhs_estates", "railway_estate", "mod_disposals"):
+        for key in ("care_closures", "nhs_estates", "railway_estate", "mod_disposals", "buildings_at_risk", "geograph"):
             d = opendata.DATASETS[key]
-            self.assertTrue(d.remembers, key)
+            self.assertTrue(d.remembers or d.checks, key)      # one way or the other, nothing's read twice for nothing
             self.assertEqual(d.opt_in, key == "nhs_estates", key)      # its file host turns robots away
             self.assertTrue(d.home.startswith("https://"), key)
 

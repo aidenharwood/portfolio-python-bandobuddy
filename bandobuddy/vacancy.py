@@ -8,8 +8,9 @@ from .config import WEAK_BELOW
 from .scoring import describe_osm
 
 _DIRECT = re.compile(
-    r"\b(?:derelict|abandoned|boarded[- ]up|vacant|unoccupied|standing empty|stands? empty|"
-    r"remains? empty|has been empty|never (?:been )?occupied|not been occupied|mothballed|"
+    r"\b(?:derelict|abandoned|boarded[- ]up|vacant|unoccupied|(?:standing|stands?|stood|remains?|remained|been|"
+    r"now) empty|empty (?:house|cottage|farmhouse|pub|hotel|school|church|chapel|factory|mill|warehouse|building)s?|"
+    r"burnt?[- ]?(?:out|down)|fire[- ]?damaged|(?:gutted|destroyed) by fire|never (?:been )?occupied|not been occupied|mothballed|"
     r"uninhabitable|uninhabited|dilapidated|out of use|not in use|no longer in use|disused)\b", re.I)
 _CONTRARY = re.compile(
     r"\b(?:no longer (?:vacant|abandoned|disused|derelict|empty|unoccupied)|"
@@ -90,6 +91,8 @@ def vacancy_reason(site: dict, today: date | None = None) -> str | None:
             return text
         if item["source"] == "scotland_vdl" and "buildings as vacant" in text:
             return text
-        if item["source"] in ("committees", "planit") and _DIRECT.search(text):
+        if item["source"] in ("committees", "planit", "geograph") and _DIRECT.search(text):
+            return text
+        if item["source"] == "buildings_at_risk" and "has it as vacant" in text:
             return text
     return None

@@ -14,6 +14,7 @@ import codecs
 import csv
 import io
 import json
+import math
 import os
 import re
 import threading
@@ -28,7 +29,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from . import committees, gazette, registers
+from . import committees, gazette, geograph, registers, seen
 from .config import USER_AGENT
 from .geo import bng_to_wgs84, haversine_m
 from .osm import Cancelled
@@ -64,11 +65,12 @@ def _features(session: requests.Session, url: str, params: dict) -> list[dict]:
 
 
 def _points(features: list[dict]) -> Records:
-    """Where each record is. Layers hand this over as a point, or (Canmore) a multipoint."""
+    """Where each record is. Layers hand this over as a point, (Canmore) a multipoint, or the middle of an outline."""
     for feature in features:
         geometry = feature.get("geometry") or {}
-        if geometry.get("x") is not None:
-            lng, lat = geometry["x"], geometry["y"]
+        centre = geometry if geometry.get("x") is not None else feature.get("centroid") or {}
+        if centre.get("x") is not None:
+            lng, lat = centre["x"], centre["y"]
         elif geometry.get("points"):
             lng, lat = geometry["points"][0][:2]
         else:
@@ -84,8 +86,10 @@ class ArcGIS:
     where: str = "1=1"
     fields: str = "*"
     batch: int = PAGE
+    outlines: bool = False         # the layer has outlines, not points: ask for the middle of each
 
     def __call__(self, session: requests.Session, progress: Progress, cancel=None) -> Records:
+        placed = {"returnGeometry": "false", "returnCentroid": "true"} if self.outlines else {}
         total = _get(session, f"{self.url}/query",
                      {"where": self.where, "returnCountOnly": "true", "f": "json"}).get("count")
         progress("downloading", 0, total)
@@ -93,7 +97,7 @@ class ArcGIS:
         while True:
             _stop(cancel)
             features = _features(session, self.url, {"where": self.where, "outFields": self.fields,
-                                                     "resultOffset": offset, "resultRecordCount": self.batch})
+                                                     "resultOffset": offset, "resultRecordCount": self.batch, **placed})
             for row in _points(features):
                 yield row
                 done += 1
@@ -104,28 +108,52 @@ class ArcGIS:
 
 
 @dataclass
+class HeritageAtRisk:
+    """Historic England's Heritage at Risk register: a layer of its own each year, named for it. The newest there is
+    is read, so next year's is picked up when it comes out (each November)."""
+
+    url: str = "https://services-eu1.arcgis.com/ZOdPfBS3aqqDYPUQ/arcgis/rest/services/HAR_{year}_OTHR_WGS84/FeatureServer/0"
+    first: int = 2025
+
+    def __call__(self, session: requests.Session, progress: Progress, cancel=None, state: dict | None = None) -> Records:
+        for year in range(date.today().year, self.first - 1, -1):
+            url = self.url.format(year=year)
+            try:
+                about = _get(session, url, {"f": "json"})
+                break
+            except RuntimeError as exc:      # not out yet; anything else going wrong isn't an older register's cue
+                if "Invalid URL" not in str(exc) or year == self.first:
+                    raise
+        seen.check(state, f"{year} {(about.get('editingInfo') or {}).get('dataLastEditDate')}")
+        layer = ArcGIS(url, where="HeritageCa IN ('Listed Building','Scheduled Monument')",
+                       fields="List_Entry,HeritageCa,EntryName,URL,uid", outlines=True)
+        for row in layer(session, progress, cancel):
+            yield {**row, "year": year}
+
+
+@dataclass
 class ArcGISByIds:
     """A layer that won't page (Canmore). One query per search term to collect object ids - the
-    server takes too long over a single query with every term in it - then fetch them in batches."""
+    server takes too long over a single query with every term in it - then fetch them in batches. Between
+    whole readings, one query for what's been edited since the last look."""
 
     url: str
     wheres: list[str]
     fields: str = "*"
     batch: int = 400
     at_once: int = 4
+    edited: str = ""               # the field saying when a record was last edited
 
-    def __call__(self, session: requests.Session, progress: Progress, cancel=None) -> Records:
-        ids: list[int] = []
-        seen = set()
-        for i, where in enumerate(self.wheres, 1):
+    def __call__(self, session: requests.Session, progress: Progress, cancel=None, state: dict | None = None) -> Records:
+        since = seen.changed_since(state) if self.edited else None
+        wheres = [f"{self.edited} >= DATE '{since}'"] if since else self.wheres
+        found: set[int] = set()
+        for i, where in enumerate(wheres, 1):
             _stop(cancel)
-            progress(f"looking up records ({i}/{len(self.wheres)})", 0, None)
-            for oid in _get(session, f"{self.url}/query",
-                            {"where": where, "returnIdsOnly": "true", "f": "json"}).get("objectIds") or []:
-                if oid not in seen:
-                    seen.add(oid)
-                    ids.append(oid)
-        ids.sort()
+            progress(f"looking up records ({i}/{len(wheres)})", 0, None)
+            found.update(_get(session, f"{self.url}/query",
+                              {"where": where, "returnIdsOnly": "true", "f": "json"}).get("objectIds") or [])
+        ids = sorted(found)
         progress("downloading", 0, len(ids))
         done = 0
         batches = [ids[start:start + self.batch] for start in range(0, len(ids), self.batch)]
@@ -153,14 +181,25 @@ class WFS:
     where: str = ""                # a CQL filter, to ask for only what's wanted
     lat_field: str = "lat"
     lng_field: str = "long"
+    edited: str = ""               # the field saying when a record was last edited, as text: "15/09/2025"
 
-    def __call__(self, session: requests.Session, progress: Progress, cancel=None) -> Records:
+    def _edited_since(self, since: date) -> str:
+        """Text dates can't be compared, but the months since can be looked for."""
+        months, day = [], date.today().replace(day=1)
+        while day >= since.replace(day=1):
+            months.append(f"{self.edited} LIKE '%/{day:%m/%Y}'")
+            day = (day - timedelta(days=1)).replace(day=1)
+        return " OR ".join(months)
+
+    def __call__(self, session: requests.Session, progress: Progress, cancel=None, state: dict | None = None) -> Records:
+        since = seen.changed_since(state) if self.edited else None
+        where = self._edited_since(since) if since else self.where
         params = {"service": "WFS", "version": "2.0.0", "request": "GetFeature", "typeName": self.layer,
                   "outputFormat": "application/json", "count": self.batch, "sortBy": self.sort_by}
         if self.fields:
             params["propertyName"] = self.fields
-        if self.where:
-            params["CQL_FILTER"] = self.where
+        if where:
+            params["CQL_FILTER"] = where
         total, done, start = None, 0, 0
         while True:
             _stop(cancel)
@@ -192,11 +231,14 @@ class PlanningData:
     dataset: str
     url: str = "https://files.planning.data.gov.uk/dataset/{dataset}.csv"
 
-    def __call__(self, session: requests.Session, progress: Progress, cancel=None) -> Records:
+    def __call__(self, session: requests.Session, progress: Progress, cancel=None, state: dict | None = None) -> Records:
         progress("downloading", 0, None)
-        resp = session.get(self.url.format(dataset=self.dataset), headers={"User-Agent": USER_AGENT},
-                           timeout=TIMEOUT, stream=True)
+        resp = session.get(self.url.format(dataset=self.dataset), timeout=TIMEOUT, stream=True,
+                           headers={"User-Agent": USER_AGENT, **seen.conditional(state)})
+        if resp.status_code == 304:
+            raise seen.Unchanged()
         resp.raise_for_status()
+        seen.check(state, resp.headers.get("ETag"))
         done = 0
         for i, row in enumerate(csv.DictReader(_lines(resp, "utf-8-sig"))):
             if i % 2000 == 0:
@@ -237,10 +279,12 @@ class SchoolsRegister:
     still_open_m: float = 100
     same_site_m: float = 60
 
-    def __call__(self, session: requests.Session, progress: Progress, cancel=None) -> Records:
+    def __call__(self, session: requests.Session, progress: Progress, cancel=None, state: dict | None = None) -> Records:
         resp = None
         for back in range(8):          # published every morning; fall back a few days if it isn't out yet
             day = (date.today() - timedelta(days=back)).strftime("%Y%m%d")
+            if state and state.get("version") == day:
+                seen.check(state, day)           # nothing newer than the one last read
             r = session.get(self.url.format(day=day), headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT,
                             stream=True)
             if r.status_code == 200:
@@ -248,6 +292,7 @@ class SchoolsRegister:
                 break
         if resp is None:
             raise RuntimeError("Get Information about Schools hasn't published a download in the last week")
+        seen.check(state, day)
         open_cells: dict[tuple[int, int], list[tuple[float, float]]] = {}
         closed: list[dict] = []
         for i, row in enumerate(csv.DictReader(_lines(resp, "cp1252"))):
@@ -321,13 +366,14 @@ class ScotlandDerelictLand:
     page: str = "https://www.gov.scot/publications/the-scottish-vacant-and-derelict-land-survey-site-register/"
     sheet: str = "Site_Register"
 
-    def __call__(self, session: requests.Session, progress: Progress, cancel=None) -> Records:
+    def __call__(self, session: requests.Session, progress: Progress, cancel=None, state: dict | None = None) -> Records:
         headers = {"User-Agent": USER_AGENT}
         resp = session.get(self.page, headers=headers, timeout=TIMEOUT)
         resp.raise_for_status()
         link = re.search(r'href="([^"]+\.ods)"', resp.text)
         if not link:
             raise RuntimeError("The site register's spreadsheet isn't linked from its page any more")
+        seen.check(state, link.group(1))         # one a year, under a name of its own
         _stop(cancel)
         survey = re.search(r"(20\d\d)", link.group(1))
         resp = session.get(urljoin(self.page, link.group(1)), headers=headers, timeout=TIMEOUT)
@@ -385,6 +431,13 @@ CONVERSION_SEARCH = ('"conversion of existing house" flats or "conversion of hou
                      'dwelling" flats or "conversion of existing house" dwellings or "conversion of house" dwellings')
 
 
+# A building that's burned, in the words people use besides "fire damaged" (which STATE_WORDS has): about 900
+# applications in five years. Most are to rebuild, but until then a burnt-out house stands empty.
+FIRE_PHRASES = ('"destroyed by fire"', '"burnt out"', '"burnt down"', '"burned down"', '"gutted by fire"', '"extensive fire"',
+                '"fire damage" house', '"fire damage" dwelling', '"fire damage" building')
+FIRES_SINCE_DAYS = 5 * 365
+
+
 def _quoted(words) -> list[str]:
     return [f'"{w}"' if " " in w else w for w in words]
 
@@ -399,13 +452,15 @@ def _planit_search(words=RUNDOWN_WORDS, states=STATE_WORDS) -> str:
 @dataclass
 class PlanIt:
     """UK PlanIt: planning applications scraped from council websites by one person, who asks that the
-    API isn't hit more than about once a minute and isn't used to hoover up its data. So this asks only
-    for applications to demolish something described as derelict, empty or redundant, made in the last
-    fortnight, and then for decisions in the last fortnight on any made earlier: a page or two each, a
-    minute apart. Run weekly, it builds up a picture as it goes; it never backfills.
+    API isn't hit more than about once a minute and isn't used to hoover up its data. So each look asks only for what
+    was made, and what was decided, in the last fortnight (councils' are often a week or two reaching PlanIt): one
+    search for the demolition of something described as derelict, empty or redundant, and one for houses unfinished,
+    unlivable, being done up or burned. A page each, a minute apart. It builds up a picture as it goes.
 
     (Asking instead for every demolition application whose details changed lately found 4,756 in two
     days, mostly council sites being re-read: hours of pages a week, and past PlanIt's 5,000 limit.)
+
+    The houses are few enough to ask for in full, back to 2000, which it does the first time and once a month.
 
     A house being done up, or one that couldn't be lived in or was never finished, should have been sorted out a
     year and a half on, and most have. So each of those is looked up again, by where it is, for anything applied
@@ -416,16 +471,17 @@ class PlanIt:
 
     url: str = "https://www.planit.org.uk/api/applics/json"
     search: str = _planit_search()
-    days: int = 14                 # a fortnight: a weekly run with a week to spare
+    days: int = 14                 # how far back each look goes
     windows: tuple = ("recent", "decided")   # made lately, and decided lately
-    stalled: str = " or ".join(_quoted(STALLED_PHRASES))   # asked for in full, every time: a page or so
-    caravans: str = CARAVAN_SEARCH                           # ...and these: two pages
-    conversions: str = CONVERSION_SEARCH                     # ...and these, all of them once: forty-odd pages
+    stalled: str = " or ".join(_quoted(STALLED_PHRASES))
+    caravans: str = CARAVAN_SEARCH
+    fires: str = " or ".join(FIRE_PHRASES)
+    conversions: str = CONVERSION_SEARCH                     # all of them once: forty-odd pages
     since: str = "2000-01-01"
     slice_max: int = 4500          # PlanIt answers up to 5,000 a search: more, and the dates are split in two
     batch: int = 300
     gap_s: float = 61
-    follow_ups: int = 90           # houses looked up again each run, at most: an hour and a half
+    follow_ups: int = 90           # houses looked up again each week, at most: a dozen or so if it runs every day
     recheck_days: int = 182
     krad: float = 0.1              # how far around a house to look, in km: councils place one house differently
 
@@ -436,68 +492,79 @@ class PlanIt:
         if (cancel or threading.Event()).wait(seconds):
             raise Cancelled()
 
-    def _ask(self, session: requests.Session, params: dict, cancel) -> dict:
+    def _ask(self, session: requests.Session, params: dict, cancel, paced: dict) -> dict:
+        """One request, a minute after the last."""
         for attempt in range(3):
-            resp = session.get(self.url, params=params, headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT)
+            _stop(cancel)
+            if paced["asked"]:
+                self._wait(cancel, paced.pop("wait", self.gap_s))
+            paced["asked"] = True
+            resp = session.get(self.url, params={"pg_sz": self.batch, "select": self.FIELDS, "compress": "on", **params},
+                               headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT)
             if resp.status_code != 429:
                 resp.raise_for_status()
                 return resp.json()
             try:   # too soon: wait as long as it says, and no less than our own gap
-                wait = max(self.gap_s, float(resp.headers.get("Retry-After") or 0))
+                paced["wait"] = max(self.gap_s, float(resp.headers.get("Retry-After") or 0))
             except ValueError:
-                wait = self.gap_s
-            self._wait(cancel, wait)
+                paced["wait"] = self.gap_s
         raise RuntimeError("PlanIt kept asking us to slow down; trying again next time")
+
+    def _pages(self, session: requests.Session, params: dict, what: str, progress: Progress, cancel, paced: dict) -> Records:
+        """Every application a search finds, placed."""
+        page, done = 1, 0
+        while True:
+            data = self._ask(session, {"sort": "-start_date", "page": page, **params}, cancel, paced)
+            records, total = data.get("records") or [], data.get("total")
+            for row in records:
+                if row.get("location_x") is not None and row.get("location_y") is not None:
+                    yield {**row, "lat": float(row["location_y"]), "lng": float(row["location_x"])}
+            done += len(records)
+            progress(f"{what}, a minute between pages", done, total if isinstance(total, int) else None)
+            if len(records) < self.batch or (isinstance(total, int) and done >= total):
+                return
+            page += 1
 
     def __call__(self, session: requests.Session, progress: Progress, cancel=None,
                  data_dir: Path | None = None) -> Records:
         path = Path(data_dir) / "planit_later.json" if data_dir else None
-        memory = _load(path, {"checked": {}, "later": {}})
-        today = date.today()
+        memory = _load(path, {"checked": {}, "later": {}, "houses": {}, "whole_on": None, "ran_on": None})
+        today, paced = date.today(), {"asked": False}
+        whole = not memory["whole_on"] or date.fromisoformat(memory["whole_on"]) <= today - timedelta(days=seen.REREAD_DAYS)
         due: dict[str, tuple[str, dict]] = {}        # houses to look up again, and when they last were
-        asked = False
-        paced = {"asked": False}                       # shared with the conversions, below
 
         def due_again(key: str, row: dict) -> None:
             checked = memory["checked"].get(key) or ""
             if checked < (today - timedelta(days=self.recheck_days)).isoformat():
                 due[key] = (checked, row)
-        asks = [(self.search, window, {"recent": "new applications", "decided": "decisions"}[window])
+
+        asks = [({"search": self.search, window: self.days}, {"recent": "new applications", "decided": "decisions"}[window])
                 for window in self.windows]
-        asks += [(search, None, what) for search, what in ((self.stalled, "unfinished and unlivable buildings"),
-                                                           (self.caravans, "houses being done up")) if search]
-        for search, window, what in asks:
-            page, done = 1, 0
-            while True:
-                _stop(cancel)
-                if asked:
-                    self._wait(cancel, self.gap_s)   # a minute between any two requests
-                asked = True
-                params = {"search": search, "pg_sz": self.batch, "page": page, "select": self.FIELDS,
-                          "sort": "-start_date", "compress": "on"}
-                if window:
-                    params[window] = self.days
-                data = self._ask(session, params, cancel)
-                records = data.get("records") or []
-                total = data.get("total")
-                for row in records:
-                    if row.get("location_x") is None or row.get("location_y") is None:
-                        continue
-                    row = {**row, "lat": float(row["location_y"]), "lng": float(row["location_x"])}
-                    key = str(row.get("name") or "")
-                    if memory["later"].get(key):
-                        row["later"] = memory["later"][key]
-                    if key and _worth_a_second_look(row, today):
-                        due_again(key, row)
-                    yield row
-                done += len(records)
-                progress(f"{what}, a minute between pages", done, total if isinstance(total, int) else None)
-                if len(records) < self.batch or (isinstance(total, int) and done >= total):
-                    break
-                page += 1
+        houses = [(self.stalled, {}, "unfinished and unlivable buildings"), (self.caravans, {}, "houses being done up"),
+                  (self.fires, {"start_date": (today - timedelta(days=FIRES_SINCE_DAYS)).isoformat()}, "buildings that burned")]
+        houses = [(search, dates, what) for search, dates, what in houses if search]
+        if whole:
+            asks += [({"search": search, **dates}, what) for search, dates, what in houses]
+        elif houses:
+            lately = " or ".join(search for search, _, _ in houses)
+            asks += [({"search": lately, window: self.days}, "houses unfinished, unlivable or burned")
+                     for window in self.windows]
+        for params, what in asks:
+            for row in self._pages(session, params, what, progress, cancel, paced):
+                key = str(row.get("name") or "")
+                if memory["later"].get(key):
+                    row["later"] = memory["later"][key]
+                if key and (any(_house_state(_said(row))) or _burned(_said(row))):       # kept, to look up again in its time
+                    memory["houses"][key] = {k: row.get(k) for k in (
+                        "name", "address", "description", "app_state", "start_date", "decided_date", "url", "link", "lat", "lng")}
+                yield row
+        if whole:
+            memory["whole_on"] = today.isoformat()
+        for key, row in memory["houses"].items():
+            if _worth_a_second_look(row, today):
+                due_again(key, {**row, **({"later": memory["later"][key]} if memory["later"].get(key) else {})})
         # Then houses approved for conversion into flats and applied for again since.
         if self.conversions:
-            paced["asked"] = asked
             for row in self._conversions(session, progress, cancel, data_dir, paced):
                 # ...each looked up again too: Golden Hill's next application was to knock it down and build 57
                 # homes, which says nothing of flats, or of a building standing empty, for the searches to find.
@@ -506,17 +573,14 @@ class PlanIt:
                     row["later"] = memory["later"][key]
                 due_again(key, row)
                 yield row
-            asked = paced["asked"]
         # Then the houses that should have been sorted out by now: those never looked up first, then the longest
-        # since, and the newest applications before the oldest.
+        # since, and the newest applications before the oldest. A week's worth, or the share of it since the last run.
+        gap = (today - date.fromisoformat(memory["ran_on"])).days if memory["ran_on"] else 7
+        share = min(self.follow_ups, math.ceil(self.follow_ups * max(gap, 1) / 7))
         queue = sorted(due.items(), key=lambda kv: kv[1][1].get("start_date") or "", reverse=True)
-        queue = sorted(queue, key=lambda kv: kv[1][0])[:self.follow_ups]
+        queue = sorted(queue, key=lambda kv: kv[1][0])[:share]
         for n, (key, (_, row)) in enumerate(queue, 1):
-            _stop(cancel)
-            if asked:
-                self._wait(cancel, self.gap_s)
-            asked = True
-            later = self._since(session, row, cancel)
+            later = self._since(session, row, cancel, paced)
             memory["checked"][key] = today.isoformat()
             if later:
                 memory["later"][key] = later
@@ -524,8 +588,10 @@ class PlanIt:
                 memory["later"].pop(key, None)
             _save(path, memory)
             progress("houses looked up again for anything since, a minute apart", n, len(queue))
-            if later != row.get("later"):
+            if later != (row.get("later") or []):
                 yield {**row, "later": later}
+        memory["ran_on"] = today.isoformat()
+        _save(path, memory)
 
     def _conversions(self, session: requests.Session, progress: Progress, cancel, data_dir, paced: dict) -> Records:
         """Every application to convert a house into flats, kept in the data folder: all of them the first time,
@@ -537,12 +603,7 @@ class PlanIt:
             memory["pending"] = [[self.since, date.today().isoformat()]]
 
         def ask(params: dict) -> dict:
-            _stop(cancel)
-            if paced["asked"]:
-                self._wait(cancel, self.gap_s)
-            paced["asked"] = True
-            return self._ask(session, {"search": self.conversions, "pg_sz": self.batch, "select": self.FIELDS,
-                                       "sort": "start_date", "compress": "on", **params}, cancel)
+            return self._ask(session, {"search": self.conversions, "sort": "start_date", **params}, cancel, paced)
 
         def keep(records: list) -> None:
             for row in records:
@@ -585,11 +646,11 @@ class PlanIt:
         _save(path, memory)
         yield from _converted_again(memory["apps"].values())
 
-    def _since(self, session: requests.Session, row: dict, cancel) -> list[dict]:
+    def _since(self, session: requests.Session, row: dict, cancel, paced: dict) -> list[dict]:
         """What's been applied for at the same house since that says the work never got done."""
         data = self._ask(session, {"lat": row["lat"], "lng": row["lng"], "krad": self.krad,
-                                   "start_date": (row.get("start_date") or "")[:10], "pg_sz": self.batch,
-                                   "select": self.FIELDS, "sort": "-start_date", "compress": "on"}, cancel)
+                                   "start_date": (row.get("start_date") or "")[:10], "sort": "-start_date"},
+                         cancel, paced)
         return [{k: r.get(k) for k in ("name", "description", "app_state", "start_date", "decided_date", "url")}
                 for r in data.get("records") or []
                 if r.get("name") != row.get("name") and (r.get("start_date") or "") > (row.get("start_date") or "")
@@ -720,15 +781,13 @@ class Dataset:
     every_days: int | None = None  # how often it's worth asking, if not the usual: a record that never changes
     opt_in: bool = False          # off unless BANDOBUDDY_<KEY>=1, or run by hand with `update --source`
     remembers: bool = False       # keeps notes in the data folder between runs (which reports it has read)
+    checks: bool = False          # can tell when there's nothing new, or only give what is (seen.py)
     shortfall: Callable[[Path], "str | None"] | None = None   # what a finished run couldn't get, from those notes
 
     def enabled(self) -> bool:
         if not self.opt_in:
             return True
         return os.environ.get(f"BANDOBUDDY_{self.key.upper()}", "").strip().lower() in ("1", "true", "yes", "on")
-
-
-HAR_YEAR = 2025                   # the register's edition: each year's is a layer of its own
 
 
 def _dated(value) -> str | None:
@@ -777,7 +836,59 @@ def _har(row: dict) -> dict | None:
         "evidence": f"Historic England has it on the Heritage at Risk register ({kind})",
         "weight": weight,
         "url": row.get("URL"),
-        "dates": [("on the register in", str(HAR_YEAR))],
+        "dates": [("on the register in", str(row["year"]) if row.get("year") else None)],
+    }
+
+
+# What a building at risk was, where that says something about the trip: (HES's classification, kind, weight).
+_BARR_KINDS = [(re.compile(rx, re.I), kind, bonus) for rx, kind, bonus in (
+    (r"dovecot|doocot|mausoleum|ice ?house|boat ?house|walled garden|sundial", "monument", -10),
+    (r"\bhouse\b|cottage|\blodge\b|\bvilla\b|tenement", "house", 0),
+    (r"funerary|monument|bridge|\bgate", "monument", -10),
+    (r"church|chapel|religion", "chapel", 0), (r"school|education", "school", 2), (r"hospital|health|asylum", "hospital", 4),
+    (r"hotel|inn", "hotel", 2), (r"industrial|mill|factory|distiller|brewer", "industrial building", 2),
+    (r"farm", "farm buildings", -4), (r"castle|tower house|mansion|country house|estate", "big house", 2),
+    (r"defence|barracks|drill hall", "military building", 2), (r"station|railway|transport", "railway structure", 0),
+    (r"cinema|theatre|recreation", "cinema", 2), (r"residential|cottage|house", "house", 0),
+    (r"commercial|shop", "commercial building", -2))]
+
+
+def _barr(row: dict) -> dict | None:
+    """A building on Scotland's Buildings at Risk Register. Paused in 2024: the older its last note, the likelier it's
+    been saved or lost since."""
+    get = lambda name: re.sub(r"\s+", " ", row.get(name) or "").strip()    # noqa: E731
+    condition, risk, occupied = get("Condition Text").lower(), get("Category Of Risk Text").lower(), get("Occupancy Text")
+    noted = registers.excel_day(get("Latest Dev History Event Date")) or registers.excel_day(get("Event Date"))
+    street = " ".join(x for x in (get("House Number"), get("Street")) if x)
+    town = get("Town") or get("Locality")
+    name = get("Name Of Building") or street or "Building"
+    place = f"{name}, {town}" if town and town.lower() not in name.lower() else name
+    said = f"{get('Classification Broad Text')} {get('Classification Narrow Text')}"
+    kind, bonus = next(((k, b) for text in (name, said) for rx, k, b in _BARR_KINDS if rx.search(text)), ("building", 0))
+    years = _years_since(noted) if noted else 99
+    state = {"Vacant": "vacant", "Part": "partly occupied", "Full": "occupied"}.get(occupied)
+    if get("Category Text") != "AT RISK":
+        weight, evidence = 6, "records restoration in progress"
+    else:
+        weight = {"Vacant": 24, "Part": 14, "Full": 6}.get(occupied, 16) + bonus
+        if years > 10:
+            weight -= 10
+        elif years > 5:
+            weight -= 4
+        about = ", ".join(x for x in (state, f"in {condition} condition" if condition not in ("", "ruinous") else condition,
+                                      f"at {risk} risk" if risk else "") if x)
+        evidence = f"has it as {about}" if about else "lists it"
+    note = get("Latest Dev History Notes")
+    return {
+        "ref": get("Event Id"),
+        "name": place[:100],
+        "kind": kind,
+        "aliases": [a.strip() for a in get("Other Name").split(";") if a.strip()][:4],
+        "weight": max(weight, 4),
+        "evidence": f"Scotland's Buildings at Risk Register {evidence}" + (f" ({noted[:4]})" if noted else "")
+                    + (f": \"{_excerpt(note, None, 160)}\"" if note else ""),
+        "url": f"https://www.buildingsatrisk.org.uk/details/{get('Event Id')}",
+        "dates": [("last noted on the register", noted)],
     }
 
 
@@ -959,7 +1070,8 @@ _PLANIT_DECIDED = {"Permitted": "approved", "Conditions": "approved", "Rejected"
 # approved, and the work is getting going.
 _FOLLOW_UP = re.compile(r"^\W*(?:application for |request for |proposed )?(?:the )?(?:discharge|details reserved"
                         r"|approval of (?:details|reserved matters)|reserved matters|confirmation)"
-                        r"|discharge of conditions?|details reserved by condition|details pursuant to"
+                        r"|discharge of conditions?|details (?:of|reserved by|for) conditions?\b|details pursuant to"
+                        r"|submitted pursuant to"
                         r"|non[- ]material amendment"
                         r"|minor material amendment|variation of conditions?|removal of conditions?"
                         r"|\bs(?:ection|\.)? ?96a\b", re.I)
@@ -996,9 +1108,29 @@ _STATE = re.compile(r"derelict|dilapidated|ruinous|fire[- ]damaged|abandoned|dan
 # ...but not of something too small to go and see: the windows, a tree, a shed, a wall.
 _SMALL_THING = re.compile(r"(?:derelict|dilapidated|ruinous|fire[- ]damaged|abandoned)\s+(?:[\w-]+\s+){0,3}?"
                           r"(?:windows?|doors?|sash\w*|trees?|hedges?|fences?|walls?|gates?|railings?|sheds?|garages?"
-                          r"|greenhouses?|outbuildings?|conservator(?:y|ies)|porch(?:es)?|roofs?|chimneys?|signs?"
+                          r"|greenhouses?|outbuildings?|extensions?|conservator(?:y|ies)|porch(?:es)?|roofs?|chimneys?|signs?"
                           r"|kiosks?|canop(?:y|ies)|caravans?|vehicles?|boats?|cars?)\b", re.I)
 _TREE_WORK = re.compile(r"\btrees?\b|\bT\d+\b|\bTPO\b|\bfell\b|\bpollard|\bcrown (?:reduc|lift|thin)", re.I)
+# A building that's burned: "demolition of fire damaged dwelling", "replacement of house destroyed by fire".
+_BURNED = re.compile(r"\bfire[- ]?damaged?\b|\b(?:burnt|burned)[- ]?(?:out|down)\b|\b(?:destroyed|gutted|damaged|lost)\s+"
+                     r"(?:by|in|due to)\s+(?:an?\s+|the\s+|\w+\s+)?fire\b|\b(?:following|after|due to|resulting from)\s+(?:an?\s+"
+                     r"|the\s+|extensive\s+|severe\s+|major\s+|recent\s+|previous\s+|house\s+|accidental\s+)*fire\b"
+                     r"(?!\s*(?:safety|escape|doors?|alarm|station|stopping|resist|strategy|risk|statement|exit|protection"
+                     r"|precaution|engine|brigade|officer|place|regulation))", re.I)
+# ...the building, not a part of it, or something beside it.
+_BURNED_PART = re.compile(r"fire[- ]?damaged?\s+(?:[\w/&-]+\s+){0,3}?(?:garages?|outbuildings?|sheds?|extensions?|conservator\w+"
+                          r"|porch|roof|windows?|doors?|trees?|hedges?|fences?|canopy|kitchen|vehicles?|caravans?|mobile homes?"
+                          r"|chimneys?|ceilings?|joists?|floors?|timbers?|cladding|signs?|plant|cable\w*|summer ?house|stables?"
+                          r"|decking|render|brickwork)\b|(?:garages?|outbuildings?|sheds?|extensions?|summer ?house|stables?|roof"
+                          r"|kitchen|caravans?|mobile homes?|barns?)\s+(?:[\w(),-]+\s+){0,4}?(?:destroyed|damaged|burnt|burned|lost)",
+                          re.I)
+
+
+def _burned(said: str) -> re.Match | None:
+    """What an application says of a building that's burned, if it does."""
+    return None if _BURNED_PART.search(said) or _TREE_WORK.search(said) else _BURNED.search(said)
+
+
 # The house itself knocked down or replaced: not a garage, an extension or a shed.
 _REPLACED = re.compile(r"demoli\w*\s+(?:of\s+)?(?:the\s+)?(?:existing\s+)?(?:[\w-]+\s+){0,2}?"
                        r"(?:house|dwelling(?:house)?|bungalow|cottage|farmhouse|property|home)s?\b"
@@ -1027,7 +1159,7 @@ def _worth_a_second_look(row: dict, today: date) -> bool:
     that it should have been sorted out. Not one that was to be knocked down anyway: applying again to knock it
     down says nothing new."""
     said = _said(row)
-    if _FOLLOW_UP.search(said) or re.search(r"demoli", said, re.I) or not any(_house_state(said)):
+    if _FOLLOW_UP.search(said) or re.search(r"demoli", said, re.I) or not (any(_house_state(said)) or _burned(said)):
         return False
     try:
         return date.fromisoformat((row.get("start_date") or "")[:10]) < today - timedelta(days=SORTED_OUT_DAYS)
@@ -1048,7 +1180,7 @@ def _gave_up_on(row: dict, since: str | None) -> bool:
             >= date.fromisoformat((since or "")[:10]) + timedelta(days=SORTED_OUT_DAYS)
     except ValueError:
         return False
-    return again and any(_house_state(said))
+    return again and bool(any(_house_state(said)) or _burned(said))
 
 
 def _same_house(address: str | None, other: str | None) -> bool:
@@ -1182,20 +1314,27 @@ def _latest_of(later: list[dict]) -> dict:
 
 def _planit(row: dict) -> dict | None:
     """A planning application worth knowing about: one to demolish something derelict, empty or
-    redundant; one that calls the building itself derelict or falling down, or unfit to live in; one about a
-    house begun and never finished, or never lived in; or one to live in a caravan on the plot while the house
+    redundant; one that calls the building itself derelict or falling down, or unfit to live in, or says it's
+    burned; one about a house begun and never finished, or never lived in; or one to live in a caravan on the plot while the house
     is done up. Or a house approved for conversion into flats and applied for again since (_converted_again)."""
     if row.get("conversions"):
         return _conversion(row)
     said = _said(row)
     stalled, unlivable, doing_up = _house_state(said)
+    burned = _burned(said)
     # Advice before applying decides nothing, but an application that calls a house unlivable still says so.
-    if _NO_DECISION.search(said) and not (unlivable or doing_up):
+    if _NO_DECISION.search(said) and not (unlivable or doing_up or burned):
         return None
     demolition = bool(re.search(r"demoli", said, re.I))
     weight = kind = None
-    focus = stalled or unlivable or doing_up
-    if unlivable and not stalled:
+    focus = stalled or unlivable or burned or doing_up
+    if burned and not (stalled or unlivable):       # standing, and not lived in, until it's rebuilt
+        mending = re.search(r"reinstat|repair|restor|refurbish|renovat|reconstruct", said, re.I) \
+            and not _REPLACED.search(said)
+        weight, kind = 16 if mending else 20, _kind_of(said) or "building"
+        if kind == "farm buildings" or re.search(r"\bagricultur", said, re.I):
+            weight, kind = (weight, "house") if _HOME.search(said) else (8, "farm buildings")
+    elif unlivable and not stalled:
         weight, kind = 18, _kind_of(said) or "building"
     elif doing_up and not stalled:
         weight, kind = 12, _kind_of(said) or "house"
@@ -1677,11 +1816,9 @@ DATASETS = {
             licence="Open Government Licence v3.0",
             attribution="Contains Historic England data © Historic England",
             home="https://opendata-historicengland.hub.arcgis.com/",
-            fetch=ArcGIS("https://services-eu1.arcgis.com/ZOdPfBS3aqqDYPUQ/arcgis/rest/services"
-                         f"/HAR_{HAR_YEAR}_OTHR_WGS84_Point/FeatureServer/0",
-                         where="HeritageCa IN ('Listed Building','Scheduled Monument')",
-                         fields="List_Entry,HeritageCa,EntryName,URL,uid"),
+            fetch=HeritageAtRisk(),
             judge=_har,
+            checks=True,
         ),
         Dataset(
             key="canmore",
@@ -1691,8 +1828,10 @@ DATASETS = {
                         "© Historic Environment Scotland",
             home="https://canmore.org.uk/",
             fetch=ArcGISByIds("https://inspire.hes.scot/arcgis/rest/services/CANMORE/Canmore_Points/MapServer/0",
-                              CANMORE_WHERES, fields="CANMOREID,SITENUMBER,NMRSNAME,ALTNAME,SITETYPE,BROADCLASS,URL,ENTRYDATE,LASTUPDATE"),
+                              CANMORE_WHERES, edited="LASTUPDATE",
+                              fields="CANMOREID,SITENUMBER,NMRSNAME,ALTNAME,SITETYPE,BROADCLASS,URL,ENTRYDATE,LASTUPDATE"),
             judge=_canmore,
+            checks=True,
         ),
         Dataset(
             key="coflein",
@@ -1703,8 +1842,9 @@ DATASETS = {
             fetch=WFS("https://datamap.gov.wales/geoserver/wfs",
                       "geonode:rcahmw_nmrw_terrestrialsites_rcahmw_bng",
                       fields="nprn,name,site_type,latitude,longitude,url_en,lastupdate",
-                      lat_field="latitude", lng_field="longitude"),
+                      lat_field="latitude", lng_field="longitude", edited="lastupdate"),
             judge=_coflein,
+            checks=True,
         ),
         Dataset(
             key="schools",
@@ -1714,6 +1854,7 @@ DATASETS = {
             home="https://www.get-information-schools.service.gov.uk/",
             fetch=SchoolsRegister(),
             judge=_school,
+            checks=True,
         ),
         Dataset(
             key="scotland_vdl",
@@ -1723,6 +1864,7 @@ DATASETS = {
             home="https://www.gov.scot/publications/the-scottish-vacant-and-derelict-land-survey-site-register/",
             fetch=ScotlandDerelictLand(),
             judge=_vdl,
+            checks=True,
         ),
         Dataset(
             key="planit",
@@ -1790,7 +1932,7 @@ DATASETS = {
             home="https://nationalhighways.co.uk/our-work/historical-railways-estate/about-the-hre/",
             fetch=registers.RailwayEstate(),
             judge=_railway_estate,
-            remembers=True,
+            checks=True,
         ),
         Dataset(
             key="mod_disposals",
@@ -1800,6 +1942,28 @@ DATASETS = {
             home="https://www.gov.uk/government/publications/disposal-database-house-of-commons-report",
             fetch=registers.MoDisposals(),
             judge=_mod,
+            remembers=True,
+        ),
+        Dataset(
+            key="buildings_at_risk",
+            label="Buildings at Risk (Scotland)",
+            licence="Open Government Licence v3.0",
+            attribution="Contains Historic Environment Scotland and OS data © Historic Environment Scotland and Crown "
+                        "Copyright and database right, licensed under the Open Government Licence v3.0",
+            home="https://www.buildingsatrisk.org.uk/",
+            fetch=registers.BuildingsAtRisk(),
+            judge=_barr,
+            checks=True,
+            every_days=30,     # paused since 2024: a look a month, in case it starts again
+        ),
+        Dataset(
+            key="geograph",
+            label="Photos of derelict buildings (Geograph)",
+            licence="CC BY-SA 2.0",
+            attribution="Photo captions © Geograph Britain and Ireland's contributors, each named with their photo",
+            home="https://www.geograph.org.uk/",
+            fetch=geograph.Geograph(),
+            judge=geograph.judge,
             remembers=True,
         ),
         Dataset(
@@ -1821,16 +1985,18 @@ DATASETS = {
             home="https://www.planning.data.gov.uk/dataset/brownfield-land",
             fetch=PlanningData("brownfield-land"),
             judge=_brownfield,
+            checks=True,
         ),
     ]
 }
 
 
 def collect(dataset: Dataset, session: requests.Session, progress: Progress, cancel=None,
-            data_dir: Path | None = None) -> Iterator[dict]:
-    """Every record from one register that's worth keeping, ready for the store."""
-    rows = (dataset.fetch(session, progress, cancel, data_dir=data_dir) if dataset.remembers
-            else dataset.fetch(session, progress, cancel))
+            data_dir: Path | None = None, state: dict | None = None) -> Iterator[dict]:
+    """Every record from one register that's worth keeping, ready for the store. Raises seen.Unchanged when there's
+    nothing new since `state`, which is updated to say what was read."""
+    extra = {**({"data_dir": data_dir} if dataset.remembers else {}), **({"state": state} if dataset.checks else {})}
+    rows = dataset.fetch(session, progress, cancel, **extra)
     for row in rows:
         item = dataset.judge(row)
         if not item or not item["ref"]:
