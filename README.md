@@ -213,10 +213,12 @@ Wi-Fi is set to a *Private* network.
 | [Historical Railways Estate](https://nationalhighways.co.uk/our-work/historical-railways-estate/about-the-hre/) (National Highways) | Great Britain | Published by National Highways | Tunnels and viaducts on railway lines closed long ago |
 | [Buildings at Risk Register](https://www.buildingsatrisk.org.uk/) (Historic Environment Scotland) | Scotland | OGL v3 | Listed and other old buildings, mostly vacant, with their condition (as of 2024) |
 | [Geograph](https://www.geograph.org.uk/) photo captions | UK | CC BY-SA 2.0 | Buildings photographed and captioned as derelict, abandoned, empty or burnt out |
+| [Active Places](https://www.activeplacespower.com/) (Sport England) | England | CC BY 4.0 | Leisure centres, pools, sports halls and hotels with them that have closed, when, and often why |
+| [Defence Heritage Record](https://admin.opendatani.gov.uk/dataset/ec7d7c68-6eba-48d3-9ce0-c109b17bc3fa) (Department for Communities) | Northern Ireland | OGL v3 | Pillboxes, air raid shelters, hangars and observer posts, and how much of each is left |
 | [MOD disposals](https://www.gov.uk/government/publications/disposal-database-house-of-commons-report) | UK | OGL v3 | Barracks, airfields, ranges and depots the Ministry of Defence has given up or is giving up |
 | [Old OS maps (GB1900)](https://www.visionofbritain.org.uk/data/#tabgb1900), via the [National Library of Scotland](https://maps.nls.uk/projects/os1900/) | Great Britain | CC BY-SA 4.0 | What the six-inch maps of 1888-1913 called old, disused or in ruins, and lime works, kilns, engine houses and chimneys |
 | [NHS estates return (ERIC)](https://digital.nhs.uk/data-and-information/publications/statistical/estates-returns-information-collection) (optional, off by default) | England | OGL v3 | NHS sites standing wholly or mostly empty |
-| [UK PlanIt](https://www.planit.org.uk/) (optional, off by default) | UK | Planning register data | Applications to demolish buildings described as derelict, empty or redundant; applications that call a building derelict or falling down; houses begun and never finished |
+| [UK PlanIt](https://www.planit.org.uk/) (optional, off by default) | UK | Planning register data | Applications to demolish buildings described as derelict, empty or redundant; notices that one's to be knocked down; applications that call a building derelict or falling down; houses begun and never finished |
 | Planning committee reports (optional, off by default) | 197 councils | Council papers, mostly OGL | A planning officer's own sentence saying the building on a site stands empty, unfinished or derelict |
 | [Crown disclaimers](https://www.thegazette.co.uk/all-notices/notice?noticetypes=2603) in The Gazette | England and Wales | OGL v3 | Buildings that belonged to dissolved companies, which the Crown disclaimed: nobody owns them |
 
@@ -237,7 +239,7 @@ overnight, so nothing's taken as gone.
 | OpenStreetMap | The day's change file (a few MB), and one Overpass query for where the changed outlines are | Every 90 days |
 | Wikidata | What's been edited since, six hours at a time, then those items | Monthly |
 | Geograph | The day's new and edited captions (about 100 KB) | Never |
-| Heritage at Risk, brownfield, schools, railways, Scottish land | Whether it's changed: one or two requests, and the file only if it has | When it changes, or monthly |
+| Heritage at Risk, brownfield, schools, railways, Scottish land, Active Places, Northern Ireland's defences | Whether it's changed: one or two requests, and the file only if it has | When it changes, or monthly |
 | Canmore, Coflein | Records edited since | Monthly |
 | CQC, MOD disposals | Which file is the latest | When there's a new one |
 | Crown disclaimers | The latest page of notices | Never |
@@ -283,6 +285,18 @@ vacant and falling into disrepair: about 2,200, each with its condition, who's i
 It was paused in 2024 and isn't kept up, so a building last noted more than five years ago counts for less, and more
 than ten, less again. Vacant ones count as *Derelict or empty* while their last note is recent. Doocots, bridges and
 tombs are weak leads, and those being restored are hidden as such.
+
+**Closed sports and leisure centres.** Sport England keeps a record of every sports facility in England, 128,000 of them,
+and of those that have closed: when, and often why. A site counts if everything there has closed and it had a building worth
+the trip: a pool, a sports hall, a rink, courts. That takes in hotels, schools and police training colleges as well as
+leisure centres. A gym alone is left out, as it was mostly a shop unit. So are places knocked down to be rebuilt, and those
+where another centre is open on the same spot. Closures in the last five years are good leads, and weaker after that. So are
+hotels, where only the leisure club is on record, and commercial health clubs, which are mostly units another takes on.
+
+**Northern Ireland's defences.** The Defence Heritage Record lists 4,600 wartime and Cold War structures, each visited, with
+how much is left. Those with something standing are kept, but not runways, dispersals and bare concrete. An airfield can
+have a hundred, so those of one site within 150 m of each other are one place, named for the best of them. Ones on army bases
+and working airports are weak leads, and so are huts and hangars on farms and industrial estates, which mostly have a use.
 
 **Photos on Geograph.** Geograph has a photo of nearly every square kilometre of Britain and Ireland, 8.7 million, each
 captioned and dated by the person who took it, usually placed to ten metres: "Derelict farmhouse, Kyre Green". No
@@ -353,6 +367,11 @@ than 18 months ago, or a follow-up to an earlier approval (discharging its condi
 because the building has probably gone or is going. `run.bat` switches it on; anywhere else it's off unless you set
 `BANDOBUDDY_PLANIT=1` (the Docker image leaves it off; the public site's Deployment sets it), or run it by hand with
 `bandobuddy update --source planit`. A pilot sweep found 43 leads in a fortnight across the UK.
+
+It also asks for notices of demolition. Knocking a building down mostly needs only notice to the council, which seldom says
+what state it's in, but it's going, so most likely nobody's in it. About 50 a month count: good leads where they say it was
+a school, a pub, a church or the like, and weak ones for barns and for buildings on working sites such as power stations.
+They don't stand long.
 
 It also keeps every application to convert a house into flats, about 12,000 since 2000: all of them the first
 time, in slices of dates small enough for PlanIt's 5,000 a search (a stopped run carries on where it was), then the

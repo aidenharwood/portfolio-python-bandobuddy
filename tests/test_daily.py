@@ -214,6 +214,82 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual(cottage["kind"], "house")
 
 
+    def test_closed_sports_centres(self):
+        ended = int(datetime(TODAY.year - 2, 3, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        point = lambda lat, lng, **a: {"attributes": a, "geometry": {"x": lng, "y": lat}}      # noqa: E731
+        closed = [point(51.0, -1.0, siteid=1, sitename="SOUTH MARSTON HOTEL (CLOSED)", posttown="SWINDON", recenddate=ended),
+                  point(51.1, -1.0, siteid=2, sitename="21ST CENTURY LEISURE (CLOSED)", posttown="STOKE-ON-TRENT", recenddate=ended),
+                  point(51.2, -1.0, siteid=3, sitename="OLD BATHS (CLOSED)", posttown="BATH", recenddate=ended),
+                  point(51.3, -1.0, siteid=4, sitename="CURVES (CLOSED)", posttown="MELKSHAM", recenddate=ended),
+                  point(51.4, -1.0, siteid=5, sitename="TOWN POOL (CLOSED)", posttown="TOWN", recenddate=ended)]
+        gone = lambda site, kind, why="": point(0, 0, siteid=site, facilitytype=kind, closurereason=why, recenddate=ended)   # noqa: E731
+        facilities = [gone(1, "Swimming Pool"), gone(1, "Squash Courts", "Financial - insolvency, facilities uneconomic etc"),
+                      gone(2, "Sports Hall", "Unrepairable - fire damage"), gone(3, "Swimming Pool"),
+                      gone(5, "Swimming Pool", "Strategic Review - facility/site to be replaced at existing site"),
+                      gone(9, "Sports Hall")]                          # a hall closed at a school that's open
+        opened = [point(51.2003, -1.0, siteid=30)]                     # the baths, under new management
+
+        def answer(url, params, _headers):
+            if "outStatistics" in params:
+                return Resp(data={"features": [{"attributes": {"n": 5, "latest": ended}}]})
+            if "returnCountOnly" in params:
+                return Resp(data={"count": 1})
+            rows = facilities if "Facility" in url else opened if params["where"].endswith("IS NULL") else closed
+            return Resp(data={"features": rows})
+        rows, requests = self.run_twice(opendata.ActivePlaces(), Web(answer))
+        self.assertEqual(requests, 1)
+        self.assertEqual([r["siteid"] for r in rows], [1, 2, 5])        # Curves had no more than a gym
+        hotel, leisure, pool = (opendata._active_place(r) for r in rows)
+        year = TODAY.year - 2
+        # A hotel's leisure club, which says nothing of the hotel.
+        self.assertEqual((hotel["name"], hotel["kind"], hotel["weight"]), ("South Marston Hotel, Swindon", "hotel", 12))
+        self.assertEqual(hotel["evidence"], f"Sport England records this hotel's leisure club as shut in {year}, its owners had run out "
+                                            "of money (it had squash courts and a pool; the hotel itself may be open)")
+        self.assertNotIn("Closed", _condition_from(hotel["evidence"]) or "")
+        club, baths = ({**rows[0], "sitename": n, "types": {"Swimming Pool"}, "reasons": {""}}
+                       for n in ("BANNATYNE HEALTH CLUB (TOWER 42) (CLOSED)", "THE POOLS SWIMMING & HEALTH CENTRE (CLOSED)"))
+        self.assertEqual([opendata._active_place(r)["weight"] for r in (club, baths)], [12, 22])
+        self.assertEqual(_condition_from(opendata._active_place(baths)["evidence"]), f"Closed {year}")
+        self.assertEqual((leisure["name"], leisure["kind"], leisure["weight"]),
+                         ("21st Century Leisure, Stoke-on-Trent", "leisure centre", 24))
+        self.assertEqual(_condition_from(leisure["evidence"]), "Fire damaged")
+        self.assertIsNone(pool)                                          # knocked down for a new one
+        old = opendata._active_place({**rows[0], "ended": int(datetime(2009, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)})
+        self.assertEqual(old["weight"], 6)
+        self.assertEqual(opendata._ni_defence({"DHR_Number": "9", "Site_Type": "pillbox", "Condition": "substantial_remains",
+                                               "Site_Name": "Shane'S Castle Park"})["name"], "Pillbox, Shane's Castle Park")
+
+    def test_northern_irelands_defences(self):
+        def spot(ref, kind, lat, name=" ", left="substantial_remains", **kw):
+            return {"geometry": {"type": "Point", "coordinates": [-6.0, lat]}, "properties": {
+                "DHR_Number": ref, "Site_Name": name, "Townland": "the_creagh_etre", "Site_Type": kind, "Condition": left,
+                "Land_Use_A": "pasture", "Date_Visit": 1634601600000, **kw}}
+        record = {"features": [
+            spot("1:1", "barracks", 54.5000, "Bishops Court Airfield"), spot("1:2", "operations_block", 54.5010, "Bishops Court Airfield"),
+            spot("1:3", "runway", 54.5005, "Bishops Court Airfield"), spot("1:4", "pillbox", 54.5100, "Bishops Court Airfield"),
+            spot("2", "roc_monitoring_post", 54.6), spot("3", "pillbox", 54.7, left="some_remains"),
+            spot("4", "pillbox", 54.8, left="traces_only"), spot("5", "t2_hangar", 54.9, Land_Use_A="industrial_estate"),
+            spot("6", "barracks", 54.95, Land_Use_A="army_barracks"),
+            {"geometry": {"type": "Point", "coordinates": []}, "properties": {"Condition": "substantial_remains"}}]}
+
+        def answer(url, _params, _headers):
+            if "package_show" in url:
+                return Resp(data={"result": {"resources": [{"format": "ZIP", "url": "https://x/a.zip"},
+                                                           {"format": "GeoJSON", "url": "https://x/dhr_2026.geojson"}]}})
+            return Resp(content=json.dumps(record).encode())
+        rows, requests = self.run_twice(registers.DefenceHeritage(), Web(answer))
+        self.assertEqual(requests, 1)
+        leads = {i["ref"]: i for i in map(opendata._ni_defence, rows)}
+        self.assertEqual(set(leads), {"1:2", "1:4", "2", "3", "5", "6"})    # the barracks go with the operations block
+        block = leads["1:2"]
+        self.assertEqual((block["name"], block["kind"], block["weight"]), ("Operations block, Bishops Court Airfield", "bunker", 26))
+        self.assertEqual(block["evidence"], "Northern Ireland's Defence Heritage Record has an operations block here with substantial "
+                                            "remains, and 1 more structure near it (surveyed 2021)")
+        self.assertEqual(_condition_from(block["evidence"]), "Old military")
+        self.assertEqual((leads["2"]["name"], leads["2"]["kind"]), ("ROC monitoring post, The Creagh Etre", "observation post"))
+        self.assertEqual([leads[k]["weight"] for k in ("3", "5", "6")], [16, 14, 10])      # a ruin; a unit; the army's still
+
+
 class GeographTests(unittest.TestCase):
     def test_which_captions_count(self):
         for title in ("Derelict farmhouse, Kyre Green", "Ruined old weaving shed and barn", "Seafield House, Abandoned",
