@@ -131,6 +131,8 @@ def _condition_from(evidence: str) -> str | None:
         return f"Closed {m.group(1)}"
     if re.search(r"not in use|no longer in use|disused|decommission|mothball|out of use|\bclosed\b|vacant|inactive|redundant|\bsurplus\b", text):
         return "Disused"
+    if "applied to demolish it" in text:       # notice that it's going, which needn't say what state it's in
+        return "Demolition planned"
     if "brownfield" in text:
         return "Brownfield"
     if "cave entrance" in text:

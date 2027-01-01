@@ -409,6 +409,7 @@ class PlanItTests(unittest.TestCase):
             lead = judge(said, address)
             self.assertEqual((lead["weight"], lead["kind"]), (weight, kind), said)
             self.assertIn("applied to demolish it on", lead["evidence"])
+            self.assertEqual(_condition_from(lead["evidence"]), "Demolition planned")
         for said in ("Single storey rear extension following demolition of conservatory (prior approval)", "Demolition of 9 No. garages",
                      "Prior notification of the intention to demolish substation", "Prior approval: demolition of existing house",
                      "Prior Notification of demolition of the Peter Taylor Turnstiles",
@@ -420,6 +421,13 @@ class PlanItTests(unittest.TestCase):
         self.assertEqual((approved["weight"], _condition_from(approved["evidence"])), (20, "Demolition approved"))
         gone = judge("Prior notification for demolition of school", app_state="Permitted", decided_date="2023-01-10")
         self.assertEqual(gone["weight"], 5)
+        # One of the best spots if it's a good lead, like any other.
+        store = Store(Path(tempfile.mkdtemp()) / "t.db")
+        row = self.record(1, "Prior notification for the demolition of buildings", address="Haven Hotel 161 Banks Road Poole")
+        store.upsert_od([{"aliases": [], "reported": None, "reported_as": None, **opendata._planit(row), "dataset": "planit",
+                          "lat": 50.69, "lng": -1.94}], "2026-01-01T00:00:00+00:00")
+        build_sites(store)
+        self.assertEqual([s["condition"] for s in store.query_sites(best=True)[1]], ["Demolition planned"])
         # Derelict as well: judged as it always was.
         self.assertEqual(judge("Demolition of derelict church hall (Demolition Prior Approval)")["weight"], 20)
 
