@@ -491,7 +491,8 @@ class BestSpotsTests(unittest.TestCase):
 
 class DatasetTests(unittest.TestCase):
     def test_registered_and_remembering(self):
-        for key in ("care_closures", "nhs_estates", "railway_estate", "mod_disposals", "buildings_at_risk", "geograph"):
+        for key in ("care_closures", "nhs_estates", "railway_estate", "mod_disposals", "buildings_at_risk", "geograph",
+                    "active_places", "ni_defence"):
             d = opendata.DATASETS[key]
             self.assertTrue(d.remembers or d.checks, key)      # one way or the other, nothing's read twice for nothing
             self.assertEqual(d.opt_in, key == "nhs_estates", key)      # its file host turns robots away

@@ -132,6 +132,52 @@ class HeritageAtRisk:
 
 
 @dataclass
+class ActivePlaces:
+    """Sport England's Active Places: every sports facility in England, and those that have closed, when, and often why.
+    Kept: sites where everything's closed, if there was a building worth the trip (a pool, a sports hall, a rink, courts;
+    a closed gym is mostly a shop unit), unless it was to be rebuilt there, or another site's open on the same spot."""
+
+    url: str = "https://services-eu1.arcgis.com/s9MgJChYyPlPX2Nk/arcgis/rest/services/GIS_Active_Places_Power_"
+    sites: str = "Sites/FeatureServer/0"
+    facilities: str = "Facility/FeatureServer/1"
+    types: tuple = ("Swimming Pool", "Sports Hall", "Ice Rinks", "Squash Courts", "Indoor Bowls", "Indoor Tennis Centre",
+                    "Ski Slopes")
+    still_open_m: float = 60
+    batch: int = 2000
+
+    def __call__(self, session: requests.Session, progress: Progress, cancel=None, state: dict | None = None) -> Records:
+        sites, facilities = self.url + self.sites, self.url + self.facilities
+        closed = "closurereason IS NOT NULL"
+        # The layers are made afresh every night, so their own dates say nothing: how many are closed, and the latest, do.
+        latest = _get(session, f"{sites}/query", {"where": closed, "f": "json", "outStatistics": json.dumps([
+            {"statisticType": "count", "onStatisticField": "siteid", "outStatisticFieldName": "n"},
+            {"statisticType": "max", "onStatisticField": "recenddate", "outStatisticFieldName": "latest"}])})
+        said = ((latest.get("features") or [{}])[0].get("attributes")) or {}
+        seen.check(state, f"{said.get('n')} {said.get('latest')}" if said.get("n") else None)
+        had: dict = {}
+        kinds = ",".join(f"'{t}'" for t in self.types)
+        for f in ArcGIS(facilities, where=f"facstatus='Closed' AND facilitytype IN ({kinds})", batch=self.batch,
+                        fields="siteid,facilitytype,closurereason,recenddate")(session, progress, cancel):
+            site = had.setdefault(f["siteid"], {"types": set(), "reasons": set(), "ended": 0})
+            site["types"].add(f["facilitytype"])
+            site["reasons"].add((f.get("closurereason") or "").strip())
+            site["ended"] = max(site["ended"], f.get("recenddate") or 0)
+        rows = [{**r, **had[r["siteid"]], "ended": had[r["siteid"]]["ended"] or r.get("recenddate")} for r in
+                ArcGIS(sites, where=closed, fields="siteid,sitename,posttown,recenddate", batch=self.batch)(
+                    session, progress, cancel) if r["siteid"] in had]
+        # What's open now: a leisure centre that changed hands has a new record, and the old one's closed.
+        cells: dict[tuple[int, int], list[tuple[float, float]]] = {}
+        for r in ArcGIS(sites, where="closurereason IS NULL", fields="siteid", batch=self.batch)(session, progress, cancel):
+            cells.setdefault((round(r["lat"], 2), round(r["lng"], 2)), []).append((r["lat"], r["lng"]))
+        for row in rows:
+            la, ln = round(row["lat"], 2), round(row["lng"], 2)
+            if not any(haversine_m(row["lat"], row["lng"], *at) <= self.still_open_m
+                       for dla in (-0.01, 0, 0.01) for dln in (-0.01, 0, 0.01)
+                       for at in cells.get((round(la + dla, 2), round(ln + dln, 2)), ())):
+                yield row
+
+
+@dataclass
 class ArcGISByIds:
     """A layer that won't page (Canmore). One query per search term to collect object ids - the
     server takes too long over a single query with every term in it - then fetch them in batches. Between
@@ -436,6 +482,11 @@ CONVERSION_SEARCH = ('"conversion of existing house" flats or "conversion of hou
 FIRE_PHRASES = ('"destroyed by fire"', '"burnt out"', '"burnt down"', '"burned down"', '"gutted by fire"', '"extensive fire"',
                 '"fire damage" house', '"fire damage" dwelling', '"fire damage" building')
 FIRES_SINCE_DAYS = 5 * 365
+# Knocking a building down needs no more than notice to the council, and the notice seldom says what state it's in: only
+# that it's going, so most likely nobody's in it. A hundred or so a month, once the house extensions are left out.
+NOTICE_SEARCH = ('"prior approval" demolition -extension or "prior notification" demolition -extension or '
+                 '"notification of demolition"')
+NOTICES_SINCE_DAYS = 180
 
 
 def _quoted(words) -> list[str]:
@@ -476,6 +527,7 @@ class PlanIt:
     stalled: str = " or ".join(_quoted(STALLED_PHRASES))
     caravans: str = CARAVAN_SEARCH
     fires: str = " or ".join(FIRE_PHRASES)
+    notices: str = NOTICE_SEARCH
     conversions: str = CONVERSION_SEARCH                     # all of them once: forty-odd pages
     since: str = "2000-01-01"
     slice_max: int = 4500          # PlanIt answers up to 5,000 a search: more, and the dates are split in two
@@ -528,7 +580,7 @@ class PlanIt:
     def __call__(self, session: requests.Session, progress: Progress, cancel=None,
                  data_dir: Path | None = None) -> Records:
         path = Path(data_dir) / "planit_later.json" if data_dir else None
-        memory = _load(path, {"checked": {}, "later": {}, "houses": {}, "whole_on": None, "ran_on": None})
+        memory = _load(path, {"checked": {}, "later": {}, "houses": {}, "whole_on": None, "ran_on": None, "searches": []})
         today, paced = date.today(), {"asked": False}
         whole = not memory["whole_on"] or date.fromisoformat(memory["whole_on"]) <= today - timedelta(days=seen.REREAD_DAYS)
         due: dict[str, tuple[str, dict]] = {}        # houses to look up again, and when they last were
@@ -541,13 +593,16 @@ class PlanIt:
         asks = [({"search": self.search, window: self.days}, {"recent": "new applications", "decided": "decisions"}[window])
                 for window in self.windows]
         houses = [(self.stalled, {}, "unfinished and unlivable buildings"), (self.caravans, {}, "houses being done up"),
-                  (self.fires, {"start_date": (today - timedelta(days=FIRES_SINCE_DAYS)).isoformat()}, "buildings that burned")]
+                  (self.fires, {"start_date": (today - timedelta(days=FIRES_SINCE_DAYS)).isoformat()}, "buildings that burned"),
+                  (self.notices, {"start_date": (today - timedelta(days=NOTICES_SINCE_DAYS)).isoformat()},
+                   "notices of demolition")]
         houses = [(search, dates, what) for search, dates, what in houses if search]
-        if whole:
-            asks += [({"search": search, **dates}, what) for search, dates, what in houses]
-        elif houses:
-            lately = " or ".join(search for search, _, _ in houses)
-            asks += [({"search": lately, window: self.days}, "houses unfinished, unlivable or burned")
+        # In full once a month, and the first time for a search that's new: then only what's new to it.
+        in_full = [h for h in houses if whole or h[0] not in memory["searches"]]
+        asks += [({"search": search, **dates}, what) for search, dates, what in in_full]
+        if len(in_full) < len(houses):
+            lately = " or ".join(h[0] for h in houses if h not in in_full)
+            asks += [({"search": lately, window: self.days}, "houses unfinished, unlivable or burned, and notices")
                      for window in self.windows]
         for params, what in asks:
             for row in self._pages(session, params, what, progress, cancel, paced):
@@ -558,6 +613,7 @@ class PlanIt:
                     memory["houses"][key] = {k: row.get(k) for k in (
                         "name", "address", "description", "app_state", "start_date", "decided_date", "url", "link", "lat", "lng")}
                 yield row
+        memory["searches"] = [h[0] for h in houses]
         if whole:
             memory["whole_on"] = today.isoformat()
         for key, row in memory["houses"].items():
@@ -892,6 +948,87 @@ def _barr(row: dict) -> dict | None:
     }
 
 
+# What a closed sports site was, by its name: many were a hotel's, a school's or a works' as much as anything.
+_SPORTS_KINDS = [(re.compile(rx, re.I), kind) for rx, kind in (
+    (r"\bschools?\b|college|(?<!fitness )academy|universit|campus", "school"), (r"\bhotel\b|\binn\b", "hotel"),
+    (r"church|chapel", "chapel"), (r"barracks|\braf\b|\barmy\b|garrison|\bcamp\b", "military building"),
+    (r"hospital", "hospital"), (r"hall\b|community centre|social club|youth", "hall"))]
+# A business in a unit or an office block, which the next one takes on: not a building left empty.
+_HEALTH_CLUB = re.compile(r"health (?:(?:and|&) (?:fitness|leisure|racquets?) )?club|(?:leisure|country|racquets?) club|fitness|\bgyms?\b"
+                          r"|\bspa\b|virgin active|bannatyne|everlast|david lloyd|esporta|\bdw\b|nuffield|bodyworks", re.I)
+_SPORTS_REASONS = (("fire", "after fire damage"), ("vandalism", "after vandalism"), ("flood", "after flood damage"),
+                   ("not being replaced", "not being replaced"), ("another site", "replaced somewhere else"),
+                   ("insolvency", "its owners had run out of money"))
+
+
+def _active_place(row: dict) -> dict | None:
+    """A sports or leisure centre Sport England records as closed. The building may stand empty, or be something else by
+    now: the longer ago, the likelier."""
+    reasons = " | ".join(row["reasons"]).lower()
+    if "existing site" in reasons or "redevelopment" in reasons:      # knocked down for a new one, or for homes
+        return None
+    ended = _dated(row.get("ended"))
+    name = _title(re.sub(r"\s*\(closed\)\s*", " ", row.get("sitename") or "", flags=re.I).strip())
+    name = re.sub(r"(?<=\d)(?:St|Nd|Rd|Th)\b", lambda m: m.group(0).lower(), name)         # "21St Century Leisure"
+    town = _title((row.get("posttown") or "").strip())
+    types = sorted(t.lower() for t in row["types"])
+    kind = next((k for rx, k in _SPORTS_KINDS if rx.search(name)), None) or (
+        "swimming pool" if types == ["swimming pool"] else "ice rink" if "ice rinks" in types else "leisure centre")
+    years = _years_since(ended) if ended else 99
+    weight = 20 if years <= 5 else 14 if years <= 10 else 6
+    if years <= 10 and {"swimming pool", "ice rinks"} & set(types):    # a shell that's hard to use for anything else
+        weight += 2
+    why = next((said for word, said in _SPORTS_REASONS if word in reasons), None)
+    if why in ("after fire damage", "after vandalism", "after flood damage") and years <= 10:
+        weight += 4
+    elif kind == "hotel" or _HEALTH_CLUB.search(name):
+        weight = min(weight, 12)
+    had = {"swimming pool": "a pool", "sports hall": "a sports hall", "ice rinks": "an ice rink", "squash courts": "squash courts",
+           "indoor bowls": "indoor bowls", "indoor tennis centre": "indoor tennis", "ski slopes": "a ski slope"}
+    listed = [had.get(t, t) for t in types]
+    listed = ", ".join(listed[:-1]) + " and " + listed[-1] if len(listed) > 1 else listed[0]
+    what = "it as closed"
+    if kind == "hotel":                     # only its leisure club's on record
+        what, listed = "this hotel's leisure club as shut", f"{listed}; the hotel itself may be open"
+    return {
+        "ref": str(row.get("siteid") or ""),
+        "name": f"{name}, {town}" if town and town.lower() not in name.lower() else name,
+        "kind": kind,
+        "weight": weight,
+        "evidence": f"Sport England records {what}{f' in {ended[:4]}' if ended else ''}{f', {why}' if why else ''} (it had {listed})",
+        "url": None,
+        "dates": [("its leisure club shut" if kind == "hotel" else "closed", ended)],
+    }
+
+
+def _ni_defence(row: dict) -> dict | None:
+    """A wartime or Cold War structure in Northern Ireland with something of it standing, and how many more there are
+    round it: an airfield can have a hundred."""
+    label, kind, weight = registers.dhr_kind(row["Site_Type"])
+    if row["Condition"] == "some_remains":
+        weight -= 8
+    use = row.get("Land_Use_A") or ""
+    if re.search(r"army_barracks|airport|prison", use):                # the army's, or a working airport's, yet
+        weight = min(weight, 10)
+    elif re.search(r"industrial|farmyard|housing|urban", use) and kind == "military building":
+        weight = min(weight, 14)                                       # somebody's store, as like as not
+    place = re.sub(r"(?<=\w)['’]S\b", "'s", (row.get("Site_Name") or "").strip()) or re.sub(r"_+", " ", row.get("Townland") or "").strip().title()
+    seen_on = _dated(row.get("Date_Visit"))
+    left = {"substantial_remains": "with substantial remains", "some_remains": "with some remains"}[row["Condition"]]
+    more = row.get("others") or 0
+    return {
+        "ref": row["DHR_Number"],
+        "name": f"{label[:1].upper()}{label[1:]}, {place}" if place else f"{label[:1].upper()}{label[1:]}",
+        "kind": kind,
+        "weight": max(weight, 4),
+        "evidence": f"Northern Ireland's Defence Heritage Record has {_a(label)} here {left}"
+                    + (f", and {more} more structure{'s' if more > 1 else ''} near it" if more else "")
+                    + (f" (surveyed {seen_on[:4]})" if seen_on else ""),
+        "url": None,
+        "dates": [("surveyed", seen_on)],
+    }
+
+
 _BUILT = re.compile(r"complete|completed|built out|under construction|now built|development finished", re.I)
 
 
@@ -1126,6 +1263,42 @@ _BURNED_PART = re.compile(r"fire[- ]?damaged?\s+(?:[\w/&-]+\s+){0,3}?(?:garages?
                           re.I)
 
 
+_NOTICE = re.compile(r"prior (?:approval|notification|notice)|notification of (?:the )?(?:proposed |intended )?demolition"
+                     r"|\bpart 11\b|intention to demolish|notice of (?:proposed |intended )?demolition", re.I)
+# Some councils file them under that and only say "Demolition of church": knocking it down, and nothing in its place.
+_ONLY_DEMOLITION = re.compile(r"^\W*(?:the |proposed |full |complete |total )*demolition of\b(?!.*(?:erect|construct|replace|rebuil"
+                              r"|redevelop|conver|change of use|provision|residential|alteration|part(?:ial|ly)?\b|\bnew\b))",
+                              re.I | re.S)
+# ...of a building that's worth knowing about: not a garage, a classroom hut, or what makes way for an extension.
+_NOTICE_SMALL = re.compile(r"extension|conservator|garages?\b|\bsheds?\b|outbuildings?|green ?houses?|glass ?houses?|\bwalls?\b"
+                           r"|chimneys?|canop(?:y|ies)|porch|lean.?to|toilets?|modular|mobile (?:home|class)|portac?k?abins?"
+                           r"|temporary|sub-? ?stations?|\bmasts?\b|\btanks?\b|\bsilos?\b|\bbridges?\b|stables?|erection of|conveyor"
+                           r"|gatehouse|kiosk|bungalow|dwelling|detached|terraced|summer ?house"
+                           r"|turnstiles?|garden (?:building|room)|bin store", re.I)
+# ...nor a house, which is somebody's: but Mayflower House is offices.
+_NOTICE_HOUSE = re.compile(r"(?<!public )(?<!guest )\bhouses?\b")
+# Somewhere that's working round the building that's going.
+_WORKING_SITE = re.compile(r"sellafield|dounreay|power station|substation|refinery|sewage|water treatment|airport|\bport of\b"
+                           r"|\bdocks?\b|steelworks|naval|dockyard|\bawe\b|aldermaston|burghfield|prison|\bhmp\b", re.I)
+
+
+def _notice(said: str, address: str) -> tuple[int, str] | None:
+    """(weight, kind) for notice that a building's to be knocked down, if that's all this is."""
+    if not _ONLY_DEMOLITION.search(said) and not (_NOTICE.search(said) and re.search(r"demoli", said, re.I)):
+        return None
+    if _NOTICE_SMALL.search(said) or _NOTICE_HOUSE.search(said):
+        return None
+    text = f"{said} {address}"
+    kind = next((k for rx, k in _PLANNED_KINDS if rx.search(said)), None) or next(
+        (k for rx, k in _PLANNED_KINDS if rx.search(address)), None) or next(
+        (k for rx, k in _SPORTS_KINDS if rx.search(text)), None)
+    if kind == "farm buildings" or re.search(r"agricultur|\bbarn", said, re.I):
+        return 8, "farm buildings"
+    if _WORKING_SITE.search(text):
+        return 8, kind or "building"
+    return (20, kind) if kind else (14, "building")
+
+
 def _burned(said: str) -> re.Match | None:
     """What an application says of a building that's burned, if it does."""
     return None if _BURNED_PART.search(said) or _TREE_WORK.search(said) else _BURNED.search(said)
@@ -1323,6 +1496,7 @@ def _planit(row: dict) -> dict | None:
     stalled, unlivable, doing_up = _house_state(said)
     burned = _burned(said)
     # Advice before applying decides nothing, but an application that calls a house unlivable still says so.
+    notice = None if (stalled or unlivable or burned or doing_up) else _notice(said, row.get("address") or "")
     if _NO_DECISION.search(said) and not (unlivable or doing_up or burned):
         return None
     demolition = bool(re.search(r"demoli", said, re.I))
@@ -1346,6 +1520,8 @@ def _planit(row: dict) -> dict | None:
             kind = "unfinished house"
         else:
             kind = "unfinished building"
+    elif notice and not (_RUNDOWN.search(said) and not _SMALL_JOB.search(said)):
+        weight, kind = notice
     elif demolition:
         if not _RUNDOWN.search(said) or _SMALL_JOB.search(said):
             return None
@@ -1955,6 +2131,26 @@ DATASETS = {
             judge=_barr,
             checks=True,
             every_days=30,     # paused since 2024: a look a month, in case it starts again
+        ),
+        Dataset(
+            key="active_places",
+            label="Closed sports & leisure centres (England)",
+            licence="CC BY 4.0",
+            attribution="Contains Data © Sport England",
+            home="https://www.activeplacespower.com/",
+            fetch=ActivePlaces(),
+            judge=_active_place,
+            checks=True,
+        ),
+        Dataset(
+            key="ni_defence",
+            label="Defence heritage (Northern Ireland)",
+            licence="Open Government Licence v3.0",
+            attribution="Contains Department for Communities (Historic Environment Division) data © Crown copyright",
+            home="https://admin.opendatani.gov.uk/dataset/ec7d7c68-6eba-48d3-9ce0-c109b17bc3fa",
+            fetch=registers.DefenceHeritage(),
+            judge=_ni_defence,
+            checks=True,
         ),
         Dataset(
             key="geograph",

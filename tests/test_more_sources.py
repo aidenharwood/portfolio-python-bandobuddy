@@ -209,7 +209,7 @@ class PlanItTests(unittest.TestCase):
                  Resp(200, {"records": [self.record(6, "Siting of a caravan whilst the house is renovated")], "total": 1})]
         service = Service(lambda url, params: pages.pop(0))
         waits = []
-        fetch = opendata.PlanIt(batch=2, conversions="", fires="")
+        fetch = opendata.PlanIt(batch=2, conversions="", fires="", notices="")
         with mock.patch.object(opendata.PlanIt, "_wait", lambda self, cancel, s: waits.append(s)):
             rows = list(fetch(service, nothing))
         self.assertEqual([r["name"] for r in rows], ["Area/1", "Area/3", "Area/4", "Area/5", "Area/6"])   # one had no position
@@ -338,7 +338,7 @@ class PlanItTests(unittest.TestCase):
         waits = []
         quick = mock.patch.object(opendata.PlanIt, "_wait", lambda self, cancel, s: waits.append(s))
         with quick:
-            rows = list(opendata.PlanIt(conversions="", fires="")(service, nothing, data_dir=tmp))
+            rows = list(opendata.PlanIt(conversions="", fires="", notices="")(service, nothing, data_dir=tmp))
         self.assertEqual(len(service.calls), 5)
         self.assertEqual(waits, [61] * 4)                         # a minute between requests, as ever
         around = service.calls[4][1]
@@ -359,7 +359,7 @@ class PlanItTests(unittest.TestCase):
         # asked about it again for six months.
         answers[:] = [Resp(200, {"records": [caravan], "total": 1})] + [Resp(200, {"records": [], "total": 0})] * 3
         with quick:
-            rows = list(opendata.PlanIt(conversions="", fires="")(service, nothing, data_dir=tmp))
+            rows = list(opendata.PlanIt(conversions="", fires="", notices="")(service, nothing, data_dir=tmp))
         self.assertEqual([(c[1].get("recent"), c[1].get("decided")) for c in service.calls[5:]],
                          [(14, None), (None, 14)] * 2)
         self.assertIn(" or caravan renovated or ", service.calls[7][1]["search"])     # the houses', all in one search
@@ -393,13 +393,63 @@ class PlanItTests(unittest.TestCase):
         self.assertEqual(opendata._planit(old)["weight"], 5)
         self.assertTrue(opendata._worth_a_second_look(old, date.today()))
 
+    def test_notices_of_demolition(self):
+        def judge(said, address="1 Mill Lane, Town", **kw):
+            return opendata._planit(self.record(1, said, address=address, **kw))
+        for said, address, weight, kind in (
+                ("Prior Notification for Demolition of building", "Site Formerly Known As Mosspark United Church, Glasgow", 20, "chapel"),
+                ("Prior Approval for the demolition of office building and associated car park.", "35 Guildford Road", 20, "industrial building"),
+                ("Prior notification for the demolition of buildings", "Haven Hotel 161 Banks Road Poole", 20, "hotel"),
+                ("Prior approval for the demolition of buildings (Mayflower House and Congress Hall)", "Armada Way Plymouth", 20, "hall"),
+                ("Demolition of church", "Ruskington Fen Road", 20, "chapel"),
+                ("Demolition of buildings", "Tain Royal Academy Scotsburn Road", 20, "school"),
+                ("Prior Approval application for the demolition of existing structures", "Willowbrook Riding Centre, Hambrook", 14, "building"),
+                ("Prior notification for the demolition of an agricultural building", "Orchard House Farm", 8, "farm buildings"),
+                ("PRIOR NOTIFICATION OF PROPOSED DEMOLITION OF DEVELOPMENT OFFICE BUILDING", "SELLAFIELD SITE, SEASCALE", 8, "industrial building")):
+            lead = judge(said, address)
+            self.assertEqual((lead["weight"], lead["kind"]), (weight, kind), said)
+            self.assertIn("applied to demolish it on", lead["evidence"])
+        for said in ("Single storey rear extension following demolition of conservatory (prior approval)", "Demolition of 9 No. garages",
+                     "Prior notification of the intention to demolish substation", "Prior approval: demolition of existing house",
+                     "Prior Notification of demolition of the Peter Taylor Turnstiles",
+                     "Demolition of two storey office building and erection of 12 flats", "Partial demolition of church",
+                     "Prior approval for change of use of offices to flats"):
+            self.assertIsNone(judge(said), said)
+        recent = (date.today() - timedelta(days=30)).isoformat()
+        approved = judge("Prior notification for demolition of school", app_state="Permitted", decided_date=recent)
+        self.assertEqual((approved["weight"], _condition_from(approved["evidence"])), (20, "Demolition approved"))
+        gone = judge("Prior notification for demolition of school", app_state="Permitted", decided_date="2023-01-10")
+        self.assertEqual(gone["weight"], 5)
+        # Derelict as well: judged as it always was.
+        self.assertEqual(judge("Demolition of derelict church hall (Demolition Prior Approval)")["weight"], 20)
+
+    def test_a_new_search_is_read_in_full_the_first_time(self):
+        """The public site had read the others in full the day notices were added, and kept no list of which."""
+        today = date.today().isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "planit_later.json").write_text(json.dumps(
+                {"checked": {}, "later": {}, "houses": {}, "whole_on": today, "ran_on": today}))
+            asked = []
+            for searches in (dict(notices=""), {}, {}):
+                service = Service(lambda url, params: Resp(200, {"records": [], "total": 0}))
+                with mock.patch.object(opendata.PlanIt, "_wait", lambda *a: None):
+                    list(opendata.PlanIt(windows=("recent",), conversions="", follow_ups=0, **searches)(
+                        service, nothing, data_dir=Path(tmp)))
+                asked.append([c[1] for c in service.calls])
+        notices = opendata.NOTICE_SEARCH
+        in_full = [[p["search"] for p in run if "start_date" in p and p["search"] == notices] for run in asked]
+        self.assertEqual(in_full, [[], [notices], []])
+        self.assertEqual([len(run) for run in asked], [4, 3, 2])     # after that, it's one of those asked about together
+        self.assertIn(notices, asked[2][1]["search"])
+        self.assertNotIn(notices, asked[1][2]["search"])
+
     def test_a_share_of_the_houses_each_day(self):
         houses = [self.record(n, "Renovation of uninhabitable cottage", address=f"{n} Mill Lane, Town",
                               start_date=f"2015-01-{n + 1:02d}") for n in range(20)]
         answers = [Resp(200, {"records": houses, "total": 20})]
         service = Service(lambda url, params: answers.pop(0) if answers else Resp(200, {"records": [], "total": 0}))
         tmp = Path(tempfile.mkdtemp())
-        fetch = opendata.PlanIt(windows=(), caravans="", fires="", conversions="", follow_ups=14)
+        fetch = opendata.PlanIt(windows=(), caravans="", fires="", notices="", conversions="", follow_ups=14)
         looked_up = lambda: sum(1 for c in service.calls if "krad" in c[1])       # noqa: E731
         with mock.patch.object(opendata.PlanIt, "_wait", lambda self, cancel, s: None):
             list(fetch(service, nothing, data_dir=tmp))
@@ -496,7 +546,7 @@ class PlanItTests(unittest.TestCase):
         answers = [Resp(200, {"records": apps, "total": 3}), Resp(200, {"records": nearby, "total": 4})]
         service = Service(lambda url, params: answers.pop(0))
         tmp, waits = Path(tempfile.mkdtemp()), []
-        fetch = opendata.PlanIt(windows=(), stalled="", caravans="", fires="")
+        fetch = opendata.PlanIt(windows=(), stalled="", caravans="", fires="", notices="")
         quick = mock.patch.object(opendata.PlanIt, "_wait", lambda self, cancel, s: waits.append(s))
         with quick:
             before, after = list(fetch(service, nothing, data_dir=tmp))
@@ -512,7 +562,8 @@ class PlanItTests(unittest.TestCase):
         self.assertEqual(house["url"], "https://council/26/02366/OUTS")
         self.assertIn(("applied again", "2026-10-23"), house["dates"])
         # Next week: remembered, and not asked about again for six months.
-        again = list(opendata.PlanIt(windows=(), stalled="", caravans="", fires="")(service, nothing, data_dir=tmp))
+        again = list(opendata.PlanIt(windows=(), stalled="", caravans="", fires="", notices="")(service, nothing,
+                                                                                                data_dir=tmp))
         self.assertEqual((len(service.calls), [opendata._planit(r)["weight"] for r in again]), (2, [20]))
         # Once it's decided, that's what state the place is in.
         recent = (date.today() - timedelta(days=30)).isoformat()
@@ -536,7 +587,7 @@ class PlanItTests(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         waits = []
         fetch = opendata.PlanIt(batch=2, slice_max=3, windows=("recent",), stalled="", caravans="",
-                                fires="", follow_ups=0)
+                                fires="", notices="", follow_ups=0)
         with mock.patch.object(opendata.PlanIt, "_wait", lambda self, cancel, s: waits.append(s)):
             rows = list(fetch(service, nothing, data_dir=tmp))
             self.assertEqual(waits, [61] * 4)                       # a minute between requests, as ever

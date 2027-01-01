@@ -5,6 +5,7 @@
 - National Highways' Historical Railways Estate: tunnels and viaducts on closed railway lines
 - The MOD's disposals: barracks, airfields and depots being given up
 - Scotland's Buildings at Risk Register: listed and other old buildings, vacant and falling into disrepair
+- Northern Ireland's Defence Heritage Record: pillboxes, airfield buildings and observer posts, and what's left of each
 
 Each keeps what it last read in the data folder, so a file that hasn't changed isn't read again, and places
 found from an address aren't looked up twice.
@@ -30,7 +31,7 @@ import requests
 
 from . import geocode, seen
 from .config import USER_AGENT
-from .geo import bng_to_wgs84, grid_ref_to_bng
+from .geo import bng_to_wgs84, grid_ref_to_bng, haversine_m
 from .osm import Cancelled
 
 TIMEOUT = 120
@@ -529,3 +530,75 @@ def excel_day(value: str) -> str | None:
         return (date(1899, 12, 30) + timedelta(days=int(float(value)))).isoformat()
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+# -- Northern Ireland's Defence Heritage Record ----------------------------------------------------------
+
+# Flat on the ground, or hardly there: nothing to see but concrete.
+DHR_FLAT = re.compile(r"dispersal|track|runway|trench|plinth|\broad\b|hard_?stand|apron|taxiway|jetty|slipway|wharf|pontoon"
+                      r"|range|pole|ditch|crater|platform|\bpad\b|ramp|firing_(?:point|stand)|\bbutt\b|mantlet|foundation"
+                      r"|compass|signal_square|halyard|percolating|sludge|settl|sediment|static_tank|fuel_tank|petrol|pen$"
+                      r"|transformer|^airfield$|beach|minefield|weapon_pit|gallery", re.I)
+# What each is called, and how good a lead it is where it stands: best first. (pattern, kind, weight)
+DHR_KINDS = [(re.compile(rx, re.I), kind, weight) for rx, kind, weight in (
+    (r"roc_|orlit|observer", "observation post", 26),
+    (r"fallout|bunker|operations_block|rotor|control_shelter|battle_h", "bunker", 26),
+    (r"pillbox|strongpoint|fortif|gun_emplacement|batter|batt_gun|searchlight|coastwatch|blockhouse", "pillbox", 24),
+    (r"air_raid|blast_shelter|crew_shelter", "air raid shelter", 22),
+    (r"hangar|control_tower|magazine|bomb_store|ammunition|armoury|water_tower|quadrant", "military building", 22),
+    (r"radar|transmitter|receiver|wireless|radio|set_house|command_post|headquarters|decontam", "military building", 20),
+    (r"barracks|mess|quarters|camp|hosp|sick|naafi|gymnasium|hut|workshop|guard|store|office|building|kitchen|depot|shed"
+     r"|police|station|unit", "military building", 18),
+    (r"ablution|latrine|bath|pump|substation", "military building", 10))]
+_DHR_LABELS = {"roc monitoring post": "ROC monitoring post", "nissan hut": "Nissen hut", "naafi naafi": "NAAFI",
+               "gymnasium gymnasium": "gymnasium", "military hosp": "military hospital", "fly boat station": "flying boat station",
+               "coast batt gun site": "coast battery gun site", "t2 hangar": "T2 hangar", "orlit post": "Orlit observer post",
+               "military structure": "military structure"}
+
+
+def dhr_kind(site_type: str) -> tuple[str, str, int]:
+    """"roc_monitoring_post" -> ("ROC monitoring post", "observation post", 26)."""
+    label = re.sub(r"_+", " ", site_type or "").strip() or "military structure"
+    kind, weight = next(((k, w) for rx, k, w in DHR_KINDS if rx.search(site_type or "")), ("military building", 12))
+    return _DHR_LABELS.get(label.lower(), label), kind, weight
+
+
+class DefenceHeritage:
+    """Northern Ireland's Defence Heritage Record: every wartime and Cold War structure its surveyors have found, 4,600,
+    with how much of it is left. Kept: those with something standing. An airfield's are one place where they're close
+    together, named for the best of them, rather than a hundred pins."""
+
+    package = "https://admin.opendatani.gov.uk/api/3/action/package_show?id=ec7d7c68-6eba-48d3-9ce0-c109b17bc3fa"
+    together_m = 150
+
+    def __call__(self, session: requests.Session, progress: Progress, cancel=None,
+                 state: dict | None = None) -> Iterator[dict]:
+        resp = session.get(self.package, headers=HEADERS, timeout=TIMEOUT)
+        resp.raise_for_status()
+        file = next((r for r in resp.json()["result"]["resources"] if (r.get("format") or "").lower() == "geojson"), None)
+        if not file:
+            raise RuntimeError("The Defence Heritage Record isn't published as GeoJSON any more")
+        seen.check(state, file["url"])                 # each edition is a file of its own
+        progress("downloading the record", 0, None)
+        resp = session.get(file["url"], headers=HEADERS, timeout=TIMEOUT)
+        resp.raise_for_status()
+        _stop(cancel)
+        standing = []
+        for f in json.loads(resp.content.decode("utf-8-sig"))["features"]:
+            p, at = f.get("properties") or {}, (f.get("geometry") or {}).get("coordinates") or []
+            if len(at) < 2 or p.get("Condition") not in ("substantial_remains", "some_remains") \
+                    or DHR_FLAT.search(p.get("Site_Type") or ""):
+                continue
+            standing.append({**p, "lat": at[1], "lng": at[0]})
+        # The best of each cluster stands for it: what's left of it first, then what it is.
+        standing.sort(key=lambda p: (p["Condition"] != "substantial_remains", -dhr_kind(p["Site_Type"])[2], p["DHR_Number"]))
+        places: list[dict] = []
+        for p in standing:
+            near = next((q for q in places if (q.get("Site_Name") or "").strip() == (p.get("Site_Name") or "").strip()
+                         and haversine_m(p["lat"], p["lng"], q["lat"], q["lng"]) <= self.together_m), None)
+            if near:
+                near["others"] += 1
+            else:
+                places.append({**p, "others": 0})
+        progress("reading the record", len(places), len(places))
+        yield from places
