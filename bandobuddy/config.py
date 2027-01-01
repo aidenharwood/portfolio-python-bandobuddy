@@ -106,7 +106,7 @@ BEST = {
     "min_score": WEAK_BELOW,
     "exclude_reports": ["lived-in", "conversion", "demolition"],
     "conditions": ["Abandoned", "Disused", "Ruin", "At risk", "Empty", "Unfinished", "Old military", "Cave",
-                   "Demolition approved", "Closing", "Underground", "Ownerless", "Fire damaged"],
+                   "Demolition approved", "Demolition planned", "Closing", "Underground", "Ownerless", "Fire damaged"],
                    # ...and "Closed 1998" and the like
     "skip_kinds": ["brownfield land", "brownfield", "vacant land", "telephone", "public bookcase", "petroleum well",
                    "old workings", "spoil heap", "mine shaft", "mineshaft", "shaft", "air shaft", "quarry", "mine dump",
