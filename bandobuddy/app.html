@@ -19,27 +19,34 @@
 <style>
   :root {
     --bg:#eeece8; --panel:#ffffff; --raised:#f4f2ee; --ink:#1c1917; --muted:#6b645c; --faint:#a19b92; --line:#e7e3dc;
-    --accent:#ea580c; --accent-ink:#ffffff; --err:#dc2626; --me:#2563eb;
+    --accent:#c2410c; --accent-ink:#ffffff; --err:#dc2626; --me:#2563eb;
+    --edge:#8a837a; --star:#a16207; --been:#15803d; --ring:transparent;   /* edge: a control's own outline, 3:1 on the panel */
     --shadow:0 2px 10px rgba(0,0,0,.18);
     --sheet-h:0px; --sheet-full:0px;
+    --side:400px; --left:calc(12px + env(safe-area-inset-left));   /* the side panel, on a wide screen or a phone on its side */
     color-scheme:light;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg:#0f0e0c; --panel:#1a1916; --raised:#25231f; --ink:#ece8e1; --muted:#a39d93; --faint:#6b665e; --line:#312e29;
-      --accent:#fb923c; --accent-ink:#1a1206; --err:#f87171; --me:#3b82f6; --shadow:0 2px 12px rgba(0,0,0,.55); color-scheme:dark; }
+      --accent:#fb923c; --accent-ink:#1a1206; --err:#f87171; --me:#60a5fa; --shadow:0 2px 12px rgba(0,0,0,.55); color-scheme:dark;
+      --edge:#857f75; --star:#eab308; --been:#4ade80; --ring:rgba(255,255,255,.22); }
   }
+  @media (max-height: 500px) { :root { --side:330px } }
   * { box-sizing:border-box }
   html, body { margin:0; height:100%; overflow:hidden; overscroll-behavior:none; background:var(--bg); color:var(--ink);
     font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; -webkit-tap-highlight-color:transparent }
   button, input, select { font:inherit; color:inherit }
   button { cursor:pointer }
+  button, a, label, summary { touch-action:manipulation }
   a { color:var(--accent) }
   [hidden] { display:none !important }
   .ico { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; flex:none }
   .grow { flex:1; min-width:0 }
   .note { color:var(--muted); font-size:13px; margin:0 }
-  .err { color:var(--err); font-size:14px; margin:0 }
+  .err { color:var(--err); font-size:14px; margin:0; overflow-wrap:anywhere }
+  .sr { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+  [tabindex="-1"]:focus { outline:none }   /* headings focused for a screen reader when a view opens */
 
   #map { position:fixed; inset:0; background:#e5e3df }
 
@@ -50,7 +57,7 @@
   .topbar input::-webkit-search-cancel-button { display:none }
   .icon-btn { width:44px; height:44px; border:0; border-radius:50%; background:transparent; color:var(--muted);
     display:grid; place-items:center; position:relative; flex:none }
-  .icon-btn:hover { background:var(--raised); color:var(--ink) }
+  .icon-btn[aria-expanded="true"] { background:var(--raised); color:var(--ink) }
   /* a dot on the filters button: some places are hidden by your filters */
   .count { position:absolute; top:8px; right:8px; width:9px; height:9px; border-radius:50%;
     background:var(--accent); box-shadow:0 0 0 2px var(--panel) }
@@ -59,11 +66,11 @@
     overflow-y:auto; margin:0; padding:6px 0; list-style:none; background:var(--panel); border-radius:16px; box-shadow:var(--shadow) }
   .suggest button { display:grid; grid-template-columns:28px 1fr auto; gap:10px; align-items:center; width:100%; min-height:48px;
     padding:6px 14px; border:0; background:transparent; color:var(--ink); text-align:left }
-  .suggest button[aria-selected="true"], .suggest button:hover { background:var(--raised) }
+  .suggest button[aria-selected="true"] { background:var(--raised) }
   .suggest b { display:block; font-weight:600; overflow-wrap:anywhere } .suggest small { color:var(--muted); font-size:13px }
   .suggest .town .ico { color:var(--muted); width:22px; height:22px; margin:3px }
   .suggest .dist { font-size:13px; color:var(--muted); white-space:nowrap }
-  @media (min-width: 900px) { .suggest { top:70px; left:12px; right:auto; width:400px } }
+  @media (min-width: 900px), (min-width: 640px) and (max-height: 500px) and (orientation: landscape) { .suggest { top:70px; left:var(--left); right:auto; width:var(--side) } }
   .toast { position:fixed; z-index:1200; left:50%; top:calc(74px + env(safe-area-inset-top)); transform:translateX(-50%);
     width:max-content; max-width:calc(100% - 32px); padding:10px 14px; border-radius:12px; background:var(--ink); color:var(--panel);
     box-shadow:var(--shadow); font-size:14px; opacity:0; pointer-events:none; transition:opacity .2s }
@@ -76,7 +83,7 @@
   .navmenu h3 { margin:0 0 12px; font-size:12px; letter-spacing:.05em; text-transform:uppercase; color:var(--muted) }
   .navapps { display:grid; gap:8px }
   .navremember { display:flex; align-items:center; gap:8px; margin-top:12px; color:var(--muted); font-size:14px }
-  @media (min-width: 900px) { .navmenu { left:212px; bottom:auto; top:180px } }
+  @media (min-width: 900px), (min-width: 640px) and (max-height: 500px) and (orientation: landscape) { .navmenu { bottom:auto; width:300px; transform:none } }   /* placed by its button: openDirections */
 
   /* floating locate button: rides on top of the sheet */
   .fabs { position:fixed; z-index:900; right:12px; bottom:calc(var(--sheet-h) + 30px); display:grid; gap:10px;
@@ -102,7 +109,7 @@
   .layers-panel .checks { flex-direction:column; gap:0 }
   .layers-panel .checks label { min-height:44px }
   .layers-panel .note { margin-top:8px; font-size:12px }
-  @media (min-width: 900px) {
+  @media (min-width: 900px), (min-width: 640px) and (max-height: 500px) and (orientation: landscape) {
     .layers-panel { left:auto; right:84px; bottom:36px; width:300px; max-height:min(70vh, calc(100vh - 120px)) }
   }
   @keyframes pulse { to { opacity:.3 } }
@@ -112,36 +119,51 @@
     background:var(--panel); border-radius:18px 18px 0 0; box-shadow:0 -2px 16px rgba(0,0,0,.2);
     transform:translateY(calc(var(--sheet-full) - var(--sheet-h))); transition:transform .25s ease; will-change:transform }
   .grab { flex:none; width:100%; height:22px; border:0; background:transparent; display:grid; place-items:center; touch-action:none; cursor:grab }
-  .grab span { width:40px; height:5px; border-radius:3px; background:var(--line) }
-  .sheet-body { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain;
+  .grab span { width:40px; height:5px; border-radius:3px; background:var(--edge); opacity:.7 }
+  /* the list is taking a while: a line sliding along the top of the sheet */
+  .loading { position:absolute; z-index:5; top:0; left:18px; right:18px; height:3px; border-radius:3px; overflow:hidden; pointer-events:none }
+  .loading::after { content:""; display:block; width:30%; height:100%; border-radius:3px; background:var(--accent); animation:slide 1.1s ease-in-out infinite }
+  @keyframes slide { from { transform:translateX(-100%) } to { transform:translateX(340%) } }
+  .sheet-body { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; scroll-padding:64px 0 80px;
     padding:0 16px calc(var(--sheet-full) - var(--sheet-h) + 24px + env(safe-area-inset-bottom)) }
   [data-drag] { touch-action:none; -webkit-user-select:none; user-select:none }
   .sheet[data-snap="peek"] .sheet-body { overflow:hidden }
+  /* folded down, only the heading: nothing peeping out behind a phone's home bar */
+  #view-list > :not(.head) { transition:opacity .15s }
+  .sheet.folded:not(.moving) #view-list > :not(.head) { opacity:0 }
   body.dragging { -webkit-user-select:none; user-select:none; cursor:grabbing }
   body.dragging .sheet, body.dragging .fabs, body.dragging .leaflet-bottom { transition:none }
   body.dragging .sheet-body { padding-bottom:24px }
 
-  @media (min-width: 900px) {
-    .topbar { top:12px; left:12px; right:auto; width:400px }
-    .sheet { top:76px; left:12px; right:auto; bottom:12px; width:400px; height:auto; border-radius:16px; box-shadow:var(--shadow); transform:none }
+  @media (min-width: 900px), (min-width: 640px) and (max-height: 500px) and (orientation: landscape) {
+    .topbar { top:12px; left:var(--left); right:auto; width:var(--side) }
+    .sheet { top:76px; left:var(--left); right:auto; bottom:12px; width:var(--side); height:auto; border-radius:16px; box-shadow:var(--shadow); transform:none }
     .grab { display:none }
-    .sheet-body { padding:12px 16px 24px }
+    .sheet-body { padding:0 16px 24px; border-radius:16px }
+    .sheet-body .head, .sheet-body .site-head { padding-top:14px }
+    .sheet-body .stay .icon-btn { top:10px }
     .sheet[data-snap] .sheet-body { overflow-y:auto }   /* a side panel never folds down: always scrolls */
     [data-drag] { touch-action:auto }
-    .fabs { right:16px; bottom:36px }
-    .toast { top:76px; left:calc(50% + 206px) }
-    .leaflet-bottom.leaflet-left { left:424px }
+    .fabs { right:calc(16px + env(safe-area-inset-right)); bottom:36px }
+    .toast { top:76px; left:calc(50% + (var(--left) + var(--side)) / 2); max-width:calc(100% - var(--left) - var(--side) - 100px) }
+    .leaflet-bottom.leaflet-left { left:calc(var(--left) + var(--side) + 12px) }
   }
-  @media (prefers-reduced-motion: reduce) { .sheet, .fabs, .leaflet-bottom { transition:none } }
+  @media (prefers-reduced-motion: reduce) {
+    .sheet, .fabs, .leaflet-bottom { transition:none }
+    .me::after, .fab.searching svg, .loading::after { animation:none }
+    .loading::after { width:100%; opacity:.6 }
+  }
 
   /* headings inside the sheet */
-  .head { display:flex; align-items:center; gap:10px; padding:2px 0 12px }
+  /* stays at the top as the sheet scrolls, so its name, its buttons and the X are always there */
+  .head { position:sticky; z-index:4; top:0; display:flex; align-items:center; gap:10px; margin:0 -16px; padding:2px 16px 12px; background:var(--panel) }
   .head h2 { margin:0; font-size:18px; line-height:1.25 }
   .head h2 span { color:var(--accent) }
   .head p { margin:2px 0 0; font-size:13px; color:var(--muted) }
+  #listTitle, #listSub { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 
   /* category badges and map pins */
-  .badge { width:36px; height:36px; border-radius:50%; background:var(--c); color:#fff; display:grid; place-items:center; flex:none }
+  .badge { width:36px; height:36px; border-radius:50%; background:var(--c); color:#fff; display:grid; place-items:center; flex:none; box-shadow:0 0 0 1px var(--ring) }
   .badge .ico { width:20px; height:20px }
   .badge.big { width:48px; height:48px } .badge.big .ico { width:26px; height:26px }
   .badge.sm { width:28px; height:28px } .badge.sm .ico { width:16px; height:16px }
@@ -152,6 +174,8 @@
   .pin.weak { inset:6px; opacity:.85; border-width:1.5px }
   .pin.weak .ico { stroke-width:2.4 }
   .pin.been { opacity:.55; filter:saturate(.6) }
+  /* the place whose row in the list the pointer's over */
+  .pin.hot { inset:0; opacity:1; border-width:2px; box-shadow:0 0 0 3px var(--accent), 0 2px 8px rgba(0,0,0,.5); transition:inset .12s ease }
   /* Zoomed out, pins shrink and lighten, so the map shows between them. */
   .pin.mid { inset:8px; border-width:1.5px; box-shadow:0 1px 3px rgba(0,0,0,.4) }
   .pin.far { inset:11px; border-width:1.5px; box-shadow:0 1px 2px rgba(0,0,0,.35) }
@@ -167,7 +191,7 @@
     color:#fff; display:grid; place-items:center; box-shadow:0 1px 3px rgba(0,0,0,.45) }
   .pin-rep .ico { width:10px; height:10px; stroke-width:2.6 }
   .mark { display:inline-flex; vertical-align:-2px; margin-left:6px } .mark .ico { width:15px; height:15px }
-  .mark.want { color:#ca8a04 } .mark.want .ico { fill:currentColor } .mark.been { color:#15803d } .mark.rep { color:var(--me) }
+  .mark.want { color:var(--star) } .mark.want .ico { fill:currentColor } .mark.been { color:var(--been) } .mark.rep { color:var(--me) }
   .act[aria-pressed="true"] { background:var(--raised); border-color:var(--accent) }
   .act.want[aria-pressed="true"] .ico { fill:currentColor }
   .bearing { display:inline-flex; align-items:center; gap:6px; margin-top:6px; padding:4px 10px 4px 6px;
@@ -185,7 +209,7 @@
     background:var(--raised); color:var(--ink); font:inherit; resize:vertical }
   .headbtn { flex:none; display:inline-flex; align-items:center; gap:4px; padding:6px 10px; border:1px solid var(--line);
     border-radius:999px; background:var(--panel); color:var(--ink); font-size:13px; font-weight:600 }
-  .headbtn .ico { width:15px; height:15px; color:#ca8a04; fill:#ca8a04 }
+  .headbtn .ico { width:15px; height:15px; color:var(--star); fill:var(--star) }
   .pin-new { position:absolute; top:-3px; right:-3px; width:10px; height:10px; border-radius:50%; background:#f97316; border:2px solid #fff }
   .sel { width:46px; height:46px; border-radius:50% 50% 50% 0; transform:rotate(-45deg); background:var(--c); border:3px solid #fff;
     box-shadow:-2px 3px 8px rgba(0,0,0,.45); display:grid; place-items:center }
@@ -208,13 +232,13 @@
   .card { display:flex; gap:12px; align-items:center; width:100%; margin:0 0 12px; padding:12px; text-align:left; color:var(--ink);
     border:1px solid var(--line); border-radius:12px; background:var(--raised) }
   .card b { display:block } .card small { display:block; color:var(--muted); font-size:13px }
+  .card.loc { min-height:44px; padding:8px 12px } .card.loc b, .card.loc small { display:inline } .card.loc small { margin-left:6px }
   .card.loc > .ico { color:var(--me) } .card.fresh > .ico { color:var(--accent) }
   .bar { height:4px; margin-top:6px; border-radius:4px; background:var(--line); overflow:hidden }
   .bar i { display:block; height:100%; background:var(--accent); transition:width .5s ease }
   ul.list { list-style:none; margin:0; padding:0 }
   .item { display:grid; grid-template-columns:36px 1fr auto; gap:12px; align-items:center; width:100%; min-height:62px; padding:10px 4px;
     border:0; border-bottom:1px solid var(--line); background:transparent; text-align:left }
-  .item:hover { background:var(--raised) }
   .item .name { display:block; font-weight:600; line-height:1.25; overflow-wrap:anywhere }
   .item .meta { display:block; font-size:13px; color:var(--muted) }
   .item .dist { font-size:13px; color:var(--muted); white-space:nowrap }
@@ -223,12 +247,23 @@
   .tag { display:inline-block; margin-left:6px; padding:1px 8px; border:1px solid var(--line); border-radius:999px; font-size:11px;
     font-weight:600; letter-spacing:0; text-transform:none; color:var(--muted); vertical-align:1px }
   .tag.strong { border-color:var(--accent); color:var(--accent) }
+  .list + .card { margin-top:12px }
+  /* nothing to list: say why, and what to do about it */
+  .empty { padding:22px 8px 18px; text-align:center }
+  .empty > .ico { width:34px; height:34px; color:var(--edge) }
+  .empty b { display:block; margin:8px 0 4px; font-size:16px }
+  .empty p { max-width:36ch; margin:0 auto; color:var(--muted); font-size:14px }
+  .empty .row { justify-content:center; margin-top:14px }
   .foot { display:grid; gap:10px; padding-top:14px }
   .exports { display:flex; gap:6px; align-items:center; flex-wrap:wrap }
 
   .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:8px 12px; border:1px solid var(--line);
     border-radius:10px; background:var(--raised); color:var(--ink); text-decoration:none; font-size:14px }
-  .btn:hover { border-color:var(--faint) }
+  @media (hover: hover) {   /* on a phone, :hover sticks to whatever was tapped last */
+    .icon-btn:hover { background:var(--raised); color:var(--ink) }
+    .suggest button:hover, .item:hover, .way:hover { background:var(--raised) }
+    .btn:hover, .act:hover, .chip:hover, .headbtn:hover, .cat:hover { border-color:var(--edge) }
+  }
   .btn:disabled { opacity:.5; cursor:default }
   .btn.small { padding:5px 10px; font-size:13px }
   .btn.accent { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); font-weight:700 }
@@ -236,15 +271,19 @@
   .linkbtn { border:0; background:transparent; color:var(--accent); font-weight:600; padding:6px 4px }
 
   /* one place */
-  .site-head { display:flex; gap:12px; align-items:flex-start; padding:2px 0 12px }
+  .site-head { display:flex; gap:12px; align-items:flex-start; padding-right:40px; padding-bottom:14px }
+  .stay { position:sticky; z-index:4; top:0; height:0 }   /* the X, kept in reach as a long page scrolls */
+  .stay .icon-btn { position:absolute; top:0; right:-8px; background:var(--raised); box-shadow:0 0 0 3px var(--panel) }
   .site-head h2 { margin:0; font-size:20px; line-height:1.2; overflow-wrap:anywhere }
   .site-head p { margin:4px 0 0; color:var(--muted); font-size:14px }
   .site-head p.when { font-size:13px }
-  .actions { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 6px; padding:0 0 8px }
-  .act { flex:none; display:inline-flex; align-items:center; gap:6px; height:40px; padding:0 14px; border:1px solid var(--line);
-    border-radius:20px; background:var(--panel); color:var(--accent); font-size:14px; font-weight:600; text-decoration:none }
-  .act .ico { width:18px; height:18px }
+  .actions { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; margin:0 0 14px }
+  .act { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-width:0; height:44px; padding:0 4px; border:1px solid var(--line);
+    border-radius:22px; background:var(--panel); color:var(--ink); font-size:14px; font-weight:600; text-decoration:none; white-space:nowrap }
+  .act .ico { width:17px; height:17px; color:var(--accent) }
+  @media (max-width: 375px), (max-height: 500px) { .actions { gap:6px } .act { gap:3px; padding:0 2px; font-size:12.5px } .act .ico { width:15px; height:15px } }
   .act.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-ink) }
+  .act.primary .ico { color:inherit }
   .block { padding:14px 0; border-top:1px solid var(--line) }
   .block h3 { margin:0 0 8px; font-size:12px; letter-spacing:.05em; text-transform:uppercase; color:var(--muted) }
   .reasons { margin:0; padding-left:18px; display:grid; gap:6px }
@@ -267,9 +306,8 @@
   .src .note { margin-top:4px; font-size:12px }
   .src-links { display:flex; flex-wrap:wrap; gap:2px 14px }
   .src a { color:var(--accent); font-weight:600; text-decoration:none; white-space:nowrap }
-  .src-note { margin-top:14px !important }
-  .src-note .linkbtn { padding:0; font-size:13px }
-  .src-note span { white-space:nowrap }
+  .copies { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px }
+  .copies .ico { width:14px; height:14px; color:var(--muted) }
   .dig a { display:flex; align-items:center; gap:12px; min-height:44px; padding:7px 0; border-bottom:1px solid var(--line);
     color:var(--ink); text-decoration:none }
   .dig a:last-child { border-bottom:0 }
@@ -280,6 +318,7 @@
 
   /* filters */
   .cats { display:grid; grid-template-columns:1fr 1fr; gap:8px }
+  .fhint { margin:-4px 0 10px }
   .fsec { display:grid; gap:14px }
   .fhead { display:flex; align-items:baseline; justify-content:space-between; margin-bottom:8px }
   .fhead h3 { margin:0 }
@@ -294,18 +333,20 @@
   .fsrc > summary { display:flex; align-items:baseline; justify-content:space-between; gap:12px; cursor:pointer; list-style:none }
   .fsrc > summary::-webkit-details-marker { display:none }
   .fsrc > summary h3 { margin:0 }
-  .fsrc > summary h3::before { content:"▸ "; color:var(--faint) }
+  .fsrc > summary h3::before { content:"▸ "; color:var(--muted) }
   .fsrc[open] > summary h3::before { content:"▾ " }
   .fsrc > summary span { color:var(--muted); font-size:13px }
   .fsrc[open] > summary { margin-bottom:10px }
   .cat { display:flex; align-items:center; gap:10px; min-height:48px; padding:8px; border:1px solid var(--line); border-radius:12px;
     background:var(--panel); text-align:left; font-size:14px; line-height:1.2 }
-  .cat[aria-pressed="true"] { border-color:var(--c); box-shadow:inset 0 0 0 1px var(--c) }
-  .cat[aria-pressed="false"] { color:var(--muted) }
-  .cat[aria-pressed="false"] .badge { background:var(--faint) }
+  .cat[aria-pressed="true"] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); font-weight:600 }
+  .cats.some .cat[aria-pressed="false"] { color:var(--muted) }          /* some kinds picked: the rest step back */
+  .cats.some .cat[aria-pressed="false"] .badge { background:var(--faint) }
+  .srow { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:44px }
+  .srow label { flex:1; display:flex; align-items:center; gap:10px; min-height:44px; cursor:pointer }
   .switch { display:flex; gap:12px; align-items:flex-start; cursor:pointer }
   .switch input[type=checkbox] { appearance:none; -webkit-appearance:none; flex:none; width:44px; height:26px; margin:2px 0 0; border-radius:13px;
-    background:var(--line); position:relative; cursor:pointer; transition:background .2s }
+    background:var(--edge); position:relative; cursor:pointer; transition:background .2s }
   .switch input[type=checkbox]::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff;
     box-shadow:0 1px 2px rgba(0,0,0,.35); transition:transform .2s }
   .switch input[type=checkbox]:checked { background:var(--accent) }
@@ -313,7 +354,7 @@
   .switch small { display:block; color:var(--muted); font-size:13px }
   .checks { display:flex; gap:18px; flex-wrap:wrap }
   .checks label { display:flex; align-items:center; gap:8px; min-height:36px; cursor:pointer }
-  input[type=checkbox] { accent-color:var(--accent); width:18px; height:18px }
+  input[type=checkbox] { flex:none; accent-color:var(--accent); width:18px; height:18px }
   select, input[type=number] { padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--raised) }
   .seg { display:flex; border:1px solid var(--line); border-radius:10px; overflow:hidden }
   .seg button { flex:1; padding:9px; border:0; background:transparent; font-size:14px }
@@ -346,12 +387,21 @@
   .rep-history li { display:flex; justify-content:space-between; gap:12px }
   .rep-history .in { color:var(--accent); font-weight:600 }
   .rep details.box { margin-top:10px }
+  .sticky .note { padding-bottom:8px; text-align:center }
+  .rep-open { margin-top:12px } .rep-open small { color:var(--muted) }
   .seg.sorts button { padding:7px; font-size:13px }
-  .sticky { position:sticky; bottom:0; padding:12px 0 4px; background:linear-gradient(transparent, var(--panel) 30%) }
+  /* down over the sheet's own bottom padding, so nothing shows through beneath the button */
+  .sticky { position:sticky; bottom:calc(-24px - env(safe-area-inset-bottom)); margin:0 -16px;
+    padding:20px 16px calc(14px + env(safe-area-inset-bottom)); background:linear-gradient(transparent, var(--panel) 16px) }
 
   /* data & updates */
   .source { display:grid; gap:6px; margin-bottom:10px; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--raised) }
   .source h3 { margin:0; display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:15px }
+  .feeds { list-style:none; margin:0; padding:0 }
+  .feeds li { display:flex; align-items:center; gap:12px; padding:9px 0; border-top:1px solid var(--line) }
+  .feeds li:first-child { border-top:0 }
+  .feeds b { font-size:14px } .feeds .note, .feeds .err { font-size:12px; margin-top:1px }
+  details.box > summary span { float:right }
   pre.log { margin:0; max-height:220px; overflow:auto; font-size:11px; line-height:1.5; color:var(--muted); white-space:pre-wrap }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap }
   .credits { font-size:12px; color:var(--muted) }
@@ -376,13 +426,39 @@
   .swipe-tag.right { left:8px }
   .leaflet-container .leaflet-tile-pane .kept-tile img { position:absolute; left:0; top:0; width:100%; height:100%;
     user-select:none; -webkit-user-drag:none }
-  .leaflet-bottom { bottom:var(--sheet-h); transition:bottom .25s ease }
+  .leaflet-bottom { bottom:var(--sheet-h); transition:bottom .25s ease, opacity .2s }
+  body.covered .leaflet-bottom { opacity:0; pointer-events:none }   /* the sheet's all the way up: no map to be the scale of */
   .leaflet-top { top:calc(66px + env(safe-area-inset-top)) }
   .leaflet-control-attribution { font-size:10px }
-  @media (min-width: 900px) { .leaflet-top { top:0 } }
+  @media (prefers-color-scheme: dark) {
+    .leaflet-container .leaflet-control-attribution, .leaflet-control-scale-line { background:rgba(26,25,22,.8); color:var(--ink); text-shadow:none }
+    .leaflet-control-scale-line { border-color:var(--muted) }
+    .leaflet-container .leaflet-control-attribution a { color:var(--ink) }
+    .leaflet-bar a, .leaflet-bar a:hover, .leaflet-bar a.leaflet-disabled { background:var(--panel); color:var(--ink); border-color:var(--line) }
+    .leaflet-tooltip { background:var(--panel); border-color:var(--panel); color:var(--ink) }
+    .leaflet-tooltip-top::before { border-top-color:var(--panel) }
+    .topbar, .suggest, .fab, .layers-panel, .navmenu { box-shadow:var(--shadow), 0 0 0 1px var(--line) }   /* an edge, against a dark map */
+    .sheet { box-shadow:0 0 0 1px var(--line), 0 -2px 16px rgba(0,0,0,.5) }
+    /* The street map darkened to match: a white screen at night costs you your night vision. Satellite's dark already. */
+    .dim-map .base-Map { filter:invert(1) hue-rotate(180deg) brightness(.95) contrast(.88) saturate(.75) }
+    .dim-map .base-Topo { filter:brightness(.7) }
+    #map.dim-map { background:#1d1c19 }
+  }
+  @media (min-width: 900px), (min-width: 640px) and (max-height: 500px) and (orientation: landscape) { .leaflet-top { top:0 } }
+
+  /* A finger needs more room than a mouse. */
+  @media (pointer: coarse) {
+    input, select, textarea.notes { font-size:16px }   /* any smaller and an iPhone zooms the page in to type */
+    .item:active, .way:active, .dig a:active, .suggest button:active, .icon-btn:active { background:var(--raised) }
+    .act:active, .btn:active, .chip:active, .headbtn:active, .cat:active, .card:active, .fab:active { filter:brightness(.92) }
+    .chip, .headbtn, .btn.small, .linkbtn, .copies .btn { min-height:40px }
+    .chip { padding:8px 13px }
+    .seg button, .seg.sorts button, .rep .seg button { min-height:42px }
+  }
 </style>
 </head>
 <body>
+<header class="sr"><h1>bandobuddy: a map of likely-abandoned places across the UK</h1></header>
 <div id="map" role="application" aria-label="Map"></div>
 <!-- The LiDAR slider: the map on the left of the line, the LiDAR on the right -->
 <div class="swipe" id="swipe" hidden>
@@ -393,22 +469,23 @@
 </div>
 
 <form class="topbar" id="topbar" role="search" autocomplete="off">
-  <button type="button" class="icon-btn" id="menuBtn" aria-label="Data, updates and about"></button>
+  <button type="button" class="icon-btn" id="menuBtn" aria-label="Menu: settings, offline, data and about" aria-expanded="false"></button>
   <input type="search" id="searchInput" enterkeyhint="search" placeholder="Search a town, postcode or place" aria-label="Search for a place"
          role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false">
   <button type="button" class="icon-btn" id="clearBtn" aria-label="Clear search" hidden></button>
-  <button type="button" class="icon-btn" id="filterBtn" aria-label="Filters"><i class="count" id="filterCount" hidden></i></button>
+  <button type="button" class="icon-btn" id="filterBtn" aria-label="Filters" aria-expanded="false"><i class="count" id="filterCount" hidden></i></button>
 </form>
 <ul class="suggest" id="suggest" role="listbox" aria-label="Suggestions" hidden></ul>
 
 <section class="sheet" id="sheet" aria-label="Places">
+  <i class="loading" id="loading" hidden></i>
   <button type="button" class="grab" id="grab" aria-label="Expand or collapse the list"><span></span></button>
   <div class="sheet-body" id="sheetBody">
 
     <!-- Places in view, nearest first -->
     <div id="view-list">
       <div class="head" data-drag>
-        <div class="grow"><h2 id="listTitle">Loading places…</h2><p id="listSub"></p></div>
+        <div class="grow"><h2 id="listTitle" aria-live="polite">Loading places…</h2><p id="listSub"></p></div>
         <button type="button" class="headbtn" id="savedBtn" aria-label="Your saved places"></button>
       </div>
       <div class="seg sorts" id="sortSeg" role="group" aria-label="Order the list">
@@ -417,15 +494,17 @@
         <button type="button" data-sort="newest">Newest</button>
       </div>
       <button type="button" class="card" id="statusCard" hidden></button>
+      <button type="button" class="card" id="retryCard" hidden></button>
       <button type="button" class="card loc" id="locCard" hidden></button>
       <button type="button" class="card fresh" id="hiddenCard" hidden></button>
       <button type="button" class="card fresh" id="newCard" hidden></button>
       <button type="button" class="card fresh" id="savedNewsCard" hidden></button>
+      <div class="empty" id="emptyBox" hidden></div>
       <ul class="list" id="list"></ul>
       <p class="note" id="listNote" hidden></p>
       <div class="foot">
         <p class="note" id="keptNote" hidden></p>
-        <div class="exports"><span class="note">Download these for a GPS app:</span>
+        <div class="exports" id="exports"><span class="note">Download these for a GPS app:</span>
           <a class="btn small" id="expGpx">GPX</a><a class="btn small" id="expKml">KML</a><a class="btn small" id="expCsv">CSV</a></div>
         <p class="credits">Places from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors (ODbL),
           <a href="https://www.wikidata.org" target="_blank" rel="noopener">Wikidata</a> (CC0) and
@@ -468,15 +547,16 @@
       </div>
       <div class="block fsec" style="border-top:0; padding-top:0">
         <label class="switch"><input type="checkbox" id="best">
-          <span><b>Best spots only</b><small>Hide weak leads, shop units and places reported as lived in, under conversion or being demolished.</small></span></label>
+          <span><b>Best spots only</b><small>Hides weak leads, shop units, and places reported as lived in, being converted or being demolished.</small></span></label>
         <label class="switch" id="vacancyBlock"><input type="checkbox" id="vacancy">
-          <span><b>Derelict or empty</b><small>Require a source describing the building or site as derelict, disused or empty. Exclude evidence dated over five years ago. Undated records count. Occupancy is unverified.</small></span></label>
+          <span><b>Derelict or empty buildings only</b><small>Only buildings a source calls derelict, disused or empty, in the last five years or with no date. Nobody's checked they're still empty. <b>Turn it off for bunkers, tunnels and mines</b>: they aren't buildings, so it hides nearly all of them.</small></span></label>
         <label class="switch" id="weakBlock"><input type="checkbox" id="weak">
-          <span><b>Show weaker leads</b><small>Closed shop units, heritage ruins, caves and brownfield land. There are lots of these and most aren't worth the trip.</small></span></label>
+          <span><b>Show weaker leads</b><small>Closed shop units, heritage ruins, caves and brownfield land. There are lots, and most aren't worth the trip.</small></span></label>
       </div>
       <div class="block">
-        <div class="fhead"><h3>What was it?</h3><button type="button" class="linkbtn" id="allCats">Show all</button></div>
-        <div class="cats" id="catChips"></div>
+        <div class="fhead"><h3>What was it?</h3><button type="button" class="linkbtn" id="allCats" hidden>Show every kind</button></div>
+        <p class="note fhint" id="catHint">Showing every kind. Tap one or more to see only those.</p>
+        <div class="cats" id="catChips" role="group" aria-label="Show only these kinds of place"></div>
       </div>
       <div class="block">
         <h3>When</h3>
@@ -498,9 +578,10 @@
       </div>
       <details class="block fsrc">
         <summary><h3>Found in</h3><span id="srcSummary"></span></summary>
-        <div class="checks" id="srcChecks"></div>
+        <div id="srcChecks"></div>
+        <button type="button" class="btn small" id="allSrcs" hidden>Use every source</button>
       </details>
-      <div class="sticky"><button type="button" class="btn accent block" id="applyFilters" data-close>Show places</button></div>
+      <div class="sticky"><p class="note" id="applyNote" hidden></p><button type="button" class="btn accent block" id="applyFilters" data-close>Show places</button></div>
     </div>
     <!-- Data, updates, about -->
     <div id="view-data" hidden>
@@ -508,13 +589,12 @@
         <div class="grow"><h2>bando<span>buddy</span></h2><p id="dataSummary"></p></div>
         <button type="button" class="icon-btn" data-close aria-label="Close"></button>
       </div>
-      <p class="note" style="margin-bottom:12px">A free, open map of likely-abandoned places across the UK, built from OpenStreetMap and Wikidata and
-        kept up to date in the background. Nothing here needs an account or costs anything.</p>
-      <div id="sources"></div>
+      <p class="note" style="margin-bottom:12px">A free map of likely-abandoned places across the UK, built from OpenStreetMap, Wikidata and open
+        national registers, and kept up to date by itself. No account needed.</p>
       <div class="source" id="settingsBox">
         <h3>Automatic updates</h3>
         <div class="checks"><label><input type="checkbox" id="autoUpdate"> Keep the data up to date</label></div>
-        <div class="row"><span class="note">Refresh every</span><input type="number" id="updateDays" min="1" max="90" style="width:72px"><span class="note">days</span></div>
+        <div class="row"><span class="note">Refresh every</span><input type="number" id="updateDays" min="1" max="90" style="width:72px" aria-label="Days between updates"><span class="note">days</span></div>
         <p class="note" id="dataDir"></p>
       </div>
       <div class="source" id="mapsBox">
@@ -526,19 +606,20 @@
         <p class="note">Used to centre the map on you and sort places by distance. It stays in your browser.</p>
       </div>
       <div class="source" id="offlineBox" hidden>
-        <h3><span>Kept on this phone</span><button type="button" class="btn small" id="keepAll">Keep everything</button></h3>
+        <h3>For when there's no signal</h3>
         <p class="note" id="offlineNote"></p>
-        <p class="note">Every place is kept in brief by itself, and everything about the places wherever you zoom
-          in. Map tiles are kept as you look at them, and fill in from further out where you haven't.
-          <b>Keep everything</b> adds the full details of every place in the UK: about 25 MB to
-          download, best on Wi-Fi, and about 130 MB on the phone.
-          <button type="button" class="linkbtn" id="clearKept">Clear</button></p>
+        <p class="note">Every place is kept in brief by itself. Where you zoom in, so are their full details and the map you looked at.
+          <b>Keep everything</b> adds the full details of every place in the UK: about 25 MB to download, best on Wi-Fi,
+          and about 130 MB on the phone.</p>
+        <div class="row"><button type="button" class="btn small" id="keepAll">Keep everything</button>
+          <button type="button" class="btn small" id="clearKept">Clear what's kept</button></div>
       </div>
       <div class="source" id="installBox" hidden>
         <h3><span>Install bandobuddy</span><button type="button" class="btn small accent" id="installBtn">Install</button></h3>
         <p class="note" id="installNote">Adds it to your home screen and opens it full screen, with the places and
           map tiles you've already looked at kept for when there's no signal.</p>
       </div>
+      <details class="box" id="sourcesBox"><summary>Where the data comes from<span id="sourcesSum"></span></summary><div><ul class="feeds" id="sources"></ul></div></details>
       <details class="box" id="logBox"><summary>Log</summary><div><pre class="log" id="log"></pre></div></details>
       <p class="note" id="publicNote" style="margin-top:12px" hidden>This public copy refreshes itself automatically.</p>
       <p class="credits" id="registerCredits" style="margin-top:12px"></p>
@@ -555,6 +636,7 @@
   <div class="layers-head"><h3>Map style</h3>
     <button type="button" class="icon-btn" id="layersClose" aria-label="Close map layers"></button></div>
   <div class="seg" id="baseSeg"></div>
+  <div class="checks" id="dimBox" style="margin:-8px 0 12px" hidden><label><input type="checkbox" id="dimMap"> Dark map to match your phone</label></div>
   <h3>Overlays</h3>
   <div class="checks" id="overlayChecks"></div>
   <p class="note" id="overlayHint" hidden></p>
@@ -585,7 +667,9 @@ const $ = id => document.getElementById(id);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const safeUrl = u => (/^https?:\/\//.test(String(u || "")) ? esc(u) : "#");
 const fmtN = n => Number(n || 0).toLocaleString();
-const wide = () => window.matchMedia("(min-width: 900px)").matches;
+// A side panel rather than a bottom sheet: on a wide screen, or a phone on its side (the same as the stylesheet's).
+const WIDE = window.matchMedia("(min-width: 900px), (min-width: 640px) and (max-height: 500px) and (orientation: landscape)");
+const wide = () => WIDE.matches;
 const CAN_HOVER = window.matchMedia("(hover: hover)").matches;
 const LIST_LIMIT = 100;
 
@@ -643,9 +727,11 @@ const S = {
   map: null, bases: null, overlays: {}, base: "Map", zoomCtl: null, markers: new Map(), version: -1, mapSeq: 0, listSeq: 0,
   list: null, listNear: null, selected: null, site: null, status: null, prevVisit: null,
   view: "list", listSnap: "peek", sort: "nearest",
+  back: null, opener: null, ownMove: 0,              // where you were before opening a place (whereYouWere)
+  failed: 0, retryTimer: null, reportData: null, hot: null,
   wakeLock: null, installPrompt: null, kept: {}, heading: null, compassOn: false, saved: {}, savedTab: "want", lastMap: null,
   reported: new Set(),
-  searched: null, hidden: null, revealed: false,     // after a search: what the filters hide there (countHidden)
+  searched: null, hidden: null, revealed: "",        // what the filters hide here (countHidden), and what's shown regardless
   course: null, orientationOk: null, orientationAsked: false,
   loc: { wanted: false, watch: null, pos: null, follow: false, first: false, quiet: false, auto: false, paused: false, warned: false },
   me: { dot: null, acc: null },
@@ -687,6 +773,10 @@ function metres(a, b) {
   return 2 * 6371000 * Math.asin(Math.sqrt(h));
 }
 
+const plural = (n, one, many = `${one}s`) => `${fmtN(n)} ${n === 1 ? one : many}`;
+const waysIn = n => plural(n, "way in", "ways in");
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }   // the same again isn't news to a screen reader
+
 const fmtCount = n => n >= 10000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 
 let toastTimer = null;
@@ -711,14 +801,17 @@ const Sheet = {
   sizes() {
     const h = window.innerHeight;
     const top = $("topbar").getBoundingClientRect().bottom + 10;
-    return { peek: 92 + $("safeProbe").offsetHeight, half: Math.round(h * 0.5), full: Math.round(h - top) };
+    return { peek: 78 + $("safeProbe").offsetHeight,   // the handle and the heading, and nothing cut in half below them
+             half: Math.round(h * 0.5), full: Math.round(h - top) };
   },
   apply(visible) {
     this.visible = wide() ? 0 : visible;
     const root = document.documentElement.style;
     root.setProperty("--sheet-full", `${wide() ? 0 : this.full}px`);
     root.setProperty("--sheet-h", `${this.visible}px`);
-    $("fabs").classList.toggle("hide", !wide() && this.visible > this.sizes().half + 40);
+    const covered = !wide() && this.visible > this.sizes().half + 40;
+    $("fabs").classList.toggle("hide", covered);
+    document.body.classList.toggle("covered", covered);
     if (S.map) placeSwipe();
   },
   set(snap) {
@@ -727,6 +820,7 @@ const Sheet = {
     this.full = s.full;
     this.apply(s[snap]);
     $("sheet").dataset.snap = snap;
+    $("sheet").classList.toggle("folded", snap === "peek" && !wide());
     $("grab").setAttribute("aria-expanded", String(snap !== "peek"));
   },
 };
@@ -749,7 +843,7 @@ function initSheetDrag() {
     if (!d.moved) {
       if (Math.abs(dy) < 6) return;
       d.moved = true;
-      document.body.classList.add("dragging");
+      moving(true);
       sheet.setPointerCapture(e.pointerId);
     }
     const s = Sheet.sizes();
@@ -763,24 +857,77 @@ function initSheetDrag() {
     if (!d || e.pointerId !== d.id) return;
     const drag = d;
     d = null;
-    document.body.classList.remove("dragging");
+    moving(false);
     if (!drag.moved) {
-      if (e.type === "pointerup") Sheet.set({ peek: "half", half: "full", full: "half" }[Sheet.snap]);
+      if (e.type === "pointerup") step();
       return;
     }
-    const s = Sheet.sizes();
-    const aim = Sheet.visible - drag.vel * 180;  // a flick carries on in the direction it was going
-    Sheet.set(["peek", "half", "full"].reduce((a, b) => (Math.abs(s[b] - aim) < Math.abs(s[a] - aim) ? b : a)));
+    settle(drag.vel);
   }
+  const moving = on => { document.body.classList.toggle("dragging", on); sheet.classList.toggle("moving", on); };
+  const settle = vel => {
+    const s = Sheet.sizes();
+    const aim = Sheet.visible - vel * 180;  // a flick carries on in the direction it was going
+    Sheet.set(["peek", "half", "full"].reduce((a, b) => (Math.abs(s[b] - aim) < Math.abs(s[a] - aim) ? b : a)));
+  };
+
+  // A finger on what's in the sheet moves it too, as in any maps app: pushing up opens it all the way before anything
+  // scrolls, and pulling down from the top folds it away. Sideways (the photos) and typing are left alone.
+  const body = $("sheetBody");
+  let pull = null;
+  body.addEventListener("touchstart", e => {
+    pull = null;
+    if (wide() || e.touches.length > 1 || e.target.closest("[data-drag], textarea, select, input[type=number], pre")) return;
+    const t = e.touches[0];
+    pull = { x: t.clientX, y: t.clientY, from: Sheet.visible, lastY: t.clientY, lastT: e.timeStamp, vel: 0, on: false };
+  }, { passive: true });
+  body.addEventListener("touchmove", e => {
+    if (!pull) return;
+    const t = e.touches[0], dx = t.clientX - pull.x, dy = t.clientY - pull.y;
+    if (!pull.on) {
+      if (!dx && !dy) return;
+      const ours = e.touches.length === 1 && e.cancelable && Math.abs(dy) > Math.abs(dx)
+        && (dy < 0 ? Sheet.snap !== "full" : body.scrollTop <= 0);
+      if (!ours) { pull = null; return; }
+      pull.on = true;
+      moving(true);
+    }
+    e.preventDefault();
+    const s = Sheet.sizes();
+    pull.vel = (t.clientY - pull.lastY) / Math.max(1, e.timeStamp - pull.lastT);
+    pull.lastY = t.clientY;
+    pull.lastT = e.timeStamp;
+    Sheet.full = s.full;
+    Sheet.apply(Math.max(s.peek, Math.min(s.full, pull.from - dy)));
+  }, { passive: false });
+  const letGo = () => {
+    if (pull && pull.on) { moving(false); settle(pull.vel); }
+    pull = null;
+  };
+  body.addEventListener("touchend", letGo);
+  body.addEventListener("touchcancel", letGo);
+
+  // Typing a note brings up the keyboard over the bottom half of the screen: get the box above it.
+  body.addEventListener("focusin", e => {
+    if (wide() || !e.target.matches("textarea")) return;
+    Sheet.set("full");
+    setTimeout(() => e.target.scrollIntoView({ block: "start" }), 300);
+  });
   window.addEventListener("pointerup", end);
   window.addEventListener("pointercancel", end);
+  const step = () => Sheet.set({ peek: "half", half: "full", full: "half" }[Sheet.snap]);
+  // Enter or Space on the handle, or a screen reader's tap: a click with no pointer behind it.
+  $("grab").addEventListener("click", e => { if (e.detail === 0) step(); });
+  // Tabbing into the list while it's folded down opens it, or the focus would be somewhere off the screen.
+  $("sheetBody").addEventListener("focusin", e => {
+    if (!wide() && Sheet.snap === "peek" && !e.target.closest("[data-drag]") && e.target.matches(":focus-visible")) Sheet.set("half");
+  });
 
   // A mouse in a narrow window: the wheel opens the sheet (and then scrolls it), and closes it again from the top.
   // Once per gesture: one flick of the wheel is dozens of events.
   let wheeled = 0;
   sheet.addEventListener("wheel", e => {
     if (wide() || e.ctrlKey || !e.deltaY) return;
-    const body = $("sheetBody");
     const open = e.deltaY > 0 && Sheet.snap !== "full";
     const close = e.deltaY < 0 && Sheet.snap !== "peek" && body.scrollTop <= 0;
     if (!open && !close) return;
@@ -791,25 +938,94 @@ function initSheetDrag() {
   }, { passive: false });
 }
 
+// Back closes what's open, as the X does: whatever opens over the map adds a step for it. (Without one, Back from the
+// filters left the app.) Places have theirs already, with their own address: openSite.
+const PANELS = ["saved", "filters", "data"];
+const onStep = kind => !!(history.state && history.state[kind]);
+const bareUrl = () => location.pathname + location.search;
+function stepIntoPanel(view) {
+  const step = { panel: view };
+  if (onStep("panel") || onStep("card")) history.replaceState(step, "", bareUrl());
+  else history.pushState(step, "", bareUrl());
+}
+
+function openPanel(view) {
+  show(view, "full");
+  if (view === "saved") renderSaved();
+}
+
+function closePanel() {
+  if (onStep("panel")) history.back();   // popstate comes back to close it
+  else backToList();
+}
+
+// A view that's just opened takes the keyboard and the screen reader with it, by its heading.
+function focusTitle() {
+  const title = $(`view-${S.view}`).querySelector("h2");
+  if (!title) return;
+  title.tabIndex = -1;
+  title.focus({ preventScroll: true });
+}
+
 function show(view, snap) {
-  if (!$("layersPanel").hidden) showLayers(false);
-  if (S.view === "list" && view !== "list") S.listSnap = Sheet.snap;
+  if (!$("layersPanel").hidden) showLayers(false, false);
+  if (S.view === "list" && view !== "list") {
+    S.listSnap = Sheet.snap;
+    S.opener = document.activeElement;
+  }
   if (view !== "site") stopCompass();
   if (S.view === "site" && view !== "site" && S.selected) {  // e.g. straight from a place to the filters
     S.selected = null;
     S.site = null;
+    S.back = null;
     clearSelected();
-    if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+    if (location.hash) history.replaceState(PANELS.includes(view) ? { panel: view } : null, "", bareUrl());
   }
+  if (PANELS.includes(view)) stepIntoPanel(view);
   S.view = view;
+  $("menuBtn").setAttribute("aria-expanded", String(view === "data"));
+  $("filterBtn").setAttribute("aria-expanded", String(view === "filters"));
   for (const v of ["list", "site", "saved", "filters", "data"]) $(`view-${v}`).hidden = v !== view;
   if (view === "data") renderOffline();
   $("sheetBody").scrollTop = 0;
   if (snap && !wide()) Sheet.set(snap);
+  if (view !== "list" && view !== "site") focusTitle();
 }
 
 function backToList() {
   show("list", S.listSnap);
+  if (S.opener && S.opener.isConnected) S.opener.focus({ preventScroll: true });   // the button that opened what's just closed
+  S.opener = null;
+  recount();
+}
+
+// Opening a place from a list moves the map to it. Closing it puts the map, the list and how far down it you were
+// back as they were, so you can look at one after another; unless you've moved the map yourself in the meantime.
+const whereYouWere = key => ({ key, view: S.view, snap: Sheet.snap, scroll: $("sheetBody").scrollTop, moved: false,
+                               center: S.map.getCenter(), zoom: S.map.getZoom(), list: S.list, hidden: S.hidden });
+
+function goBackTo(back) {
+  show(back.view, back.snap);
+  const same = !back.moved;
+  if (same) {
+    if (back.view === "list") { S.listSeq++; S.list = back.list; S.hidden = back.hidden; renderList(); }
+    ownMove(() => S.map.setView(back.center, back.zoom));
+  }
+  if (back.view === "saved") renderSaved();
+  if (same || back.view === "saved") $("sheetBody").scrollTop = back.scroll;
+  else recount();
+  const row = [...document.querySelectorAll("#list .item, #savedList .item")].find(b => (b.dataset.key || b.dataset.savedKey) === back.key && b.offsetParent);
+  if (row) row.focus({ preventScroll: true });
+}
+
+// A move the app makes itself, which isn't you exploring.
+function ownMove(move) { S.ownMove = Date.now() + 1000; move(); }
+
+// Stop keeping the map on you: it's been sent somewhere else.
+function unfollow() {
+  if (!S.loc.follow) return;
+  S.loc.follow = false;
+  renderLocBtn();
 }
 
 // ---------- map ----------
@@ -838,7 +1054,7 @@ function centerOn(latlng, zoom) {
   const z = zoom ?? S.map.getZoom();
   const r = visibleRect(), size = S.map.getSize();
   const off = L.point((r.x0 + r.x1 - size.x) / 2, (r.y0 + r.y1 - size.y) / 2);
-  S.map.setView(S.map.unproject(S.map.project(L.latLng(latlng), z).subtract(off), z), z);
+  ownMove(() => S.map.setView(S.map.unproject(S.map.project(L.latLng(latlng), z).subtract(off), z), z));
 }
 
 function ensureVisible(latlng) {
@@ -941,9 +1157,10 @@ function initMap() {
   S.map = L.map("map", { zoomControl: false, minZoom: 5, worldCopyJump: true });
   S.bases = {
     Map: keptTiles("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19, zIndex: Z.base, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }),
+      maxZoom: 19, zIndex: Z.base, className: "base-Map",
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }),
     Topo: keptTiles("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", {
-      maxZoom: 17, zIndex: Z.base, attribution: '&copy; OpenStreetMap, SRTM | <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)' }),
+      maxZoom: 17, zIndex: Z.base, className: "base-Topo", attribution: '&copy; OpenStreetMap, SRTM | <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)' }),
     Satellite: keptTiles("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
       maxZoom: 19, zIndex: Z.base, attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics" }),
   };
@@ -984,8 +1201,10 @@ function initMap() {
   });
   S.map.on("zoomend", () => renderOverlayHint());
   S.map.on("dragstart", () => {
-    if (S.loc.follow) { S.loc.follow = false; renderLocBtn(); }
+    unfollow();
+    if (S.back) S.back.moved = true;
   });
+  S.map.on("zoomstart", () => { if (S.back && Date.now() > S.ownMove) S.back.moved = true; });
   S.map.on("click", () => {  // tapping empty map puts the map first
     if (!$("layersPanel").hidden) { showLayers(false); return; }
     if (S.view === "site") closeSite();
@@ -993,6 +1212,9 @@ function initMap() {
   });
   S.map.on("dragstart", () => showLayers(false));
   renderBaseSeg();
+  renderDim();
+  DARK.addEventListener?.("change", renderDim);
+  $("dimMap").addEventListener("change", () => { savePrefs({ dimMap: $("dimMap").checked }); renderDim(); });
   renderOverlays(new Set(prefs.overlays || []));
   renderLayersBtn();
   renderLidarBtn();
@@ -1052,6 +1274,15 @@ function syncZoomControl() {
   else if (!wide() && S.zoomCtl) { S.zoomCtl.remove(); S.zoomCtl = null; }
 }
 
+// With the phone in dark mode the street map goes dark too, unless it's turned off in the layers card.
+const DARK = window.matchMedia("(prefers-color-scheme: dark)");
+function renderDim() {
+  const on = loadPrefs().dimMap !== false;
+  $("dimBox").hidden = !DARK.matches;
+  $("dimMap").checked = on;
+  $("map").classList.toggle("dim-map", on);
+}
+
 function setBase(name) {
   if (!S.bases[name] || name === S.base) return;
   S.map.removeLayer(S.bases[S.base]);
@@ -1071,8 +1302,11 @@ function renderLayersBtn() {
   $("layersBtn").setAttribute("aria-expanded", String(open));
 }
 
-function showLayers(open) {
+function showLayers(open, stepBack = true) {
+  if ($("layersPanel").hidden === !open) return;
   $("layersPanel").hidden = !open;
+  if (open) history.pushState({ card: true }, "", location.href);
+  else if (stepBack && onStep("card")) history.back();
   if (open) renderOverlayHint();
   renderLayersBtn();
 }
@@ -1181,7 +1415,8 @@ function renderMap(data) {
     });
     m.on("click", () => {
       const [w, s, e, n] = c.bounds;
-      if (S.loc.follow) { S.loc.follow = false; renderLocBtn(); }
+      unfollow();
+      if (S.back) S.back.moved = true;
       S.map.fitBounds([[s, w], [n, e]], { ...mapPadding(), maxZoom: 17 });
     });
     m.addTo(S.clusterLayer);
@@ -1304,18 +1539,30 @@ function sayWhere(view) {
   toast("Offline. These are the nearest places you looked at before.", 5000);
 }
 
+const pickedCats = () => [...document.querySelectorAll('#catChips .cat[aria-pressed="true"]')].map(c => c.dataset.cat);
+
+// The kinds showing: the ones picked, or with none picked, every kind. (So one tap shows only mines, rather than eleven
+// taps to turn everything else off.)
 function selectedCats() {
-  return [...document.querySelectorAll('#catChips .cat[aria-pressed="true"]')].map(c => c.dataset.cat);
+  const picked = pickedCats();
+  return picked.length ? picked : BOOT.categories.map(c => c[0]);
+}
+
+function renderCats() {
+  const some = pickedCats().length > 0;
+  $("catChips").classList.toggle("some", some);
+  $("allCats").hidden = !some;
+  setText($("catHint"), some ? "Showing only the kinds you've picked." : "Showing every kind. Tap one or more to see only those.");
 }
 
 function filterParams() {
-  if (S.revealed) return new URLSearchParams({ weak: "1" });    // everything, whatever the filters say
+  if (S.revealed === "all") return new URLSearchParams({ weak: "1" });    // everything, whatever the filters say
   const p = new URLSearchParams();
   const cats = selectedCats();
   if (cats.length && cats.length < BOOT.categories.length) p.set("categories", cats.join(","));
   if ($("best").checked) {
     p.set("best", "1");
-    if ($("vacancy").checked) p.set("vacancy", "1");
+    if ($("vacancy").checked && !S.revealed) p.set("vacancy", "1");
   }
   else if ($("weak").checked) p.set("weak", "1");
   const srcs = pickedSources();
@@ -1355,6 +1602,7 @@ function renderDateFilter() {
 function renderSourceSummary() {
   const on = pickedSources().length, all = BOOT.sources.length;
   $("srcSummary").textContent = on === all ? `All ${all} sources` : `${on} of ${all} sources`;
+  $("allSrcs").hidden = on === all;
 }
 
 function pickedSources() {
@@ -1386,61 +1634,133 @@ async function fetchMap() {
   renderMap(view.data);
 }
 
+// Writes a part of the page only when it's changed: the status check comes by every few seconds, and redrawing the same
+// list would take the keyboard (or a screen reader) off the row it was on.
+function setHtml(el, html) {
+  if (el.shownHtml === html) return;
+  el.shownHtml = html;
+  el.innerHTML = html;
+}
+
 async function fetchList() {
   if (!S.map) return;
   const p = filterParams();
   const area = listArea();
-  const b = area.bounds;
+  const b = area.bounds, bbox = bboxOf(b);
   for (const [id, fmt] of [["expGpx", "gpx"], ["expKml", "kml"], ["expCsv", "csv"]]) {
     const q = new URLSearchParams(p);
-    q.set("bbox", bboxOf(b));
+    q.set("bbox", bbox);
     q.set("format", fmt);
     $(id).href = `/api/export?${q}`;
   }
   const near = S.loc.pos || area.centre;
-  p.set("bbox", bboxOf(b));
+  p.set("bbox", bbox);
   p.set("near", nearOf(near));
   p.set("sort", S.sort);
   p.set("limit", String(LIST_LIMIT));
   const seq = ++S.listSeq;
-  let view;
-  try { view = await apiView(`/api/list?${p}`); } catch (_) { return; }
+  const slow = setTimeout(() => { if (seq === S.listSeq) $("loading").hidden = false; }, 500);
+  // How many best spots "derelict or empty" leaves out, asked for alongside so the heading says both at once.
+  const best = onlyEmpty() && !S.searched && S.view !== "site" ? countBest(bbox) : null;
+  let view, all = null;
+  try {
+    view = await apiView(`/api/list?${p}`);
+    if (best) all = await Promise.race([best, new Promise(done => setTimeout(done, 400, null))]);
+  } catch (_) {
+    if (seq === S.listSeq) listFailed();
+    return;
+  } finally {
+    clearTimeout(slow);
+    if (seq === S.listSeq) $("loading").hidden = true;
+  }
   if (seq !== S.listSeq) return;
   sayWhere(view);
   const data = view.data;
   S.list = data;
+  S.failed = 0;
+  renderFailed();
   if (!view.stale && !view.local) keepInView();
   S.listNear = S.loc.pos ? "you" : "centre";
-  if (S.searched && !b.contains([S.searched.lat, S.searched.lng])) S.searched = S.hidden = null;   // moved on
+  if (S.searched && !b.contains([S.searched.lat, S.searched.lng])) S.searched = null;   // moved on
+  if (!S.searched) S.hidden = all > data.total ? { n: all - data.total, level: "best" } : null;
   renderList();
-  countHidden(bboxOf(b), seq);
+  if (!S.hidden || S.searched) countHidden(bbox, seq, best);
 }
 
-// After a search, what the filters are hiding there. They show one place in a hundred to begin with, and searching for
-// the postcode of one they hide gave an empty patch of map, as if nothing were known of it.
-async function countHidden(bbox, seq) {
-  const at = S.searched;
-  if (!at || S.revealed) return;
-  const p = new URLSearchParams({ weak: "1", bbox, near: nearOf(at), sort: "nearest", limit: String(LIST_LIMIT) });
-  let all;
-  try { all = (await apiView(`/api/list?${p}`)).data; } catch (_) { return; }
-  if (seq !== S.listSeq || S.searched !== at || S.revealed) return;
-  const shown = new Set(S.list.sites.map(s => s.key));
-  S.hidden = { n: Math.max(0, all.total - S.list.total),
-               nearest: S.list.total <= S.list.sites.length ? all.sites.find(s => !shown.has(s.key)) : null };
+// The server's busy, or there's no signal and nothing kept: say so, and keep trying, less and less often.
+function listFailed() {
+  S.failed++;
+  renderFailed();
+  clearTimeout(S.retryTimer);
+  S.retryTimer = setTimeout(() => { if (S.failed) scheduleFetch(0); }, Math.min(60, 5 * 2 ** (S.failed - 1)) * 1000);
+}
+
+function renderFailed() {
+  const card = $("retryCard");
+  card.hidden = !S.failed;
+  if (!S.failed) return;
+  const why = navigator.onLine ? "The server isn't answering" : "You're offline, and this area isn't kept on this phone";
+  setHtml(card, `${svg(UI.refresh)}<span class="grow"><b>Couldn't load the places here</b><small>${why}. ${S.list ? "These are the last ones it loaded. " : ""}Tap to try again.</small></span>`);
+  if (S.list) return;
+  setText($("listTitle"), "Couldn't load places");
+  setText($("listSub"), `${navigator.onLine ? "The server isn't answering" : "You're offline"}. Trying again soon`);
+}
+
+// Whether only derelict or empty buildings are showing: how the filters start, and about one place in a hundred.
+const onlyEmpty = () => !S.revealed && $("best").checked && $("vacancy").checked;
+
+// How many there'd be without that, the other filters as they are. Null if it can't say.
+async function countBest(bbox) {
+  const p = filterParams();
+  p.delete("vacancy");
+  p.set("bbox", bbox);
+  p.set("limit", "0");
+  try { return (await apiView(`/api/list?${p}`)).data.total; } catch (_) { return null; }
+}
+
+// What the filters are hiding here: the best spots that aren't known to be empty buildings; or, after a search or with
+// nothing to show, every place there is. Searching for the postcode of one they hide gave an empty patch of map, as if
+// nothing were known of it.
+async function countHidden(bbox, seq, best) {
+  const at = S.searched, here = S.list;
+  if (S.revealed === "all" || S.view === "site") return;
+  const now = () => seq === S.listSeq && S.searched === at && S.list === here;
+  let hidden = null;
+  if (!at && onlyEmpty()) {
+    const all = await (best || countBest(bbox));
+    if (!now()) return;
+    if (all > here.total) hidden = { n: all - here.total, level: "best" };
+  }
+  if (!hidden && (at || !here.total)) {
+    const p = new URLSearchParams({ weak: "1", bbox, near: nearOf(at || S.map.getCenter()), sort: "nearest",
+                                    limit: String(here.total ? LIST_LIMIT : 1) });
+    let all;
+    try { all = (await apiView(`/api/list?${p}`)).data; } catch (_) { return; }
+    if (!now()) return;
+    const shown = new Set(here.sites.map(s => s.key));
+    hidden = { n: Math.max(0, all.total - here.total), level: "all",
+               nearest: here.total <= here.sites.length ? all.sites.find(s => !shown.has(s.key)) : null };
+  }
+  S.hidden = hidden;
   renderList();
-  if (!S.hidden.n || S.list.total || wide() || at.said) return;
+  if (!at || !hidden.n || here.total || wide() || at.said) return;
   at.said = true;           // on a phone the list is folded away after a search: say so over the map, once
-  toast(`${hiddenSaid()}. Tap to show ${S.hidden.n === 1 ? "it" : "them"}.`, 8000);
+  toast(`${hiddenSaid()}. Tap to show ${hidden.n === 1 ? "it" : "them"}.`, 8000);
   $("toast").classList.add("action");
-  $("toast").onclick = () => { $("toast").classList.remove("show"); reveal(true); };
+  $("toast").onclick = () => { $("toast").classList.remove("show"); reveal("all"); };
 }
 
-const hiddenSaid = () => `Your filters hide ${fmtN(S.hidden.n)} place${S.hidden.n === 1 ? "" : "s"} here`;
+// Back at the list after a place, with the map somewhere new: what's hidden there wasn't counted while the list was away.
+function recount() {
+  if (S.map && S.list && !S.hidden) countHidden(bboxOf(listArea().bounds), S.listSeq);
+}
 
-// Show everything for now, or go back to the filters, which stay as they were.
-function reveal(on) {
-  S.revealed = on;
+const hiddenSaid = () => `Your filters hide ${plural(S.hidden.n, "place")} here`;
+
+// Show more for now ("best": every best spot; "all": every place there is), or go back to the filters (""), which
+// stay as they were.
+function reveal(level) {
+  S.revealed = level;
   S.hidden = null;
   renderHiddenCard();
   scheduleFetch(0);
@@ -1448,14 +1768,38 @@ function reveal(on) {
 
 function renderHiddenCard() {
   const card = $("hiddenCard"), hidden = S.hidden;
-  card.hidden = !S.revealed && !(hidden && hidden.n);
+  // With nothing in the list, the empty message says it instead.
+  card.hidden = !S.revealed && !(hidden && hidden.n && S.list && S.list.total);
   if (card.hidden) return;
+  // More of the same goes at the end of the list; what a search is missing, or a way back, at the top.
+  const last = !S.revealed && hidden.level === "best";
+  if (last !== (card.previousElementSibling === $("list"))) last ? $("list").after(card) : $("newCard").before(card);
   const them = hidden && hidden.n === 1 ? "it" : "them";
-  const [said, tap] = S.revealed ? ["Showing every place, weak leads too", "Tap to use your filters again"]
+  const [said, tap] = S.revealed === "all" ? ["Showing every place, weak leads too", "Tap to use your filters again"]
+    : S.revealed ? ["Showing every best spot", "Tap to show only derelict or empty buildings again"]
+    : last ? [`Show ${fmtN(hidden.n)} more best spot${hidden.n === 1 ? "" : "s"} here`,
+              "They aren't known to be empty buildings. Most bunkers, tunnels and mines are among these."]
     : [hiddenSaid(), !hidden.nearest ? `Tap to show ${them}`
       : `${hidden.n === 1 ? "" : "Nearest to your search: "}${hidden.nearest.name}. Tap to show ${them}`];
-  card.innerHTML = `${svg(UI.filter)}<span class="grow"><b>${esc(said)}</b><small>${esc(tap)}</small></span>`;
-  card.setAttribute("aria-pressed", String(S.revealed));
+  setHtml(card, `${svg(UI.filter)}<span class="grow"><b>${esc(said)}</b><small>${esc(tap)}</small></span>`);
+  card.setAttribute("aria-pressed", String(!!S.revealed));
+}
+
+// Nothing to list: whether that's the filters or there's nothing here, and the way on.
+function renderEmpty(noData) {
+  const box = $("emptyBox"), hidden = S.hidden && S.hidden.n ? S.hidden : null;
+  const empty = !S.list.total && !noData;
+  box.hidden = !empty;
+  $("sortSeg").hidden = $("exports").hidden = !S.list.total;
+  if (!empty) return;
+  const n = hidden ? hidden.n : 0;
+  const [title, about] = !hidden ? ["Nothing known of here", "Zoom out or move the map to look further afield."]
+    : hidden.level === "best" ? ["No derelict or empty buildings here",
+        `There ${n === 1 ? "is 1 best spot" : `are ${fmtN(n)} best spots`}, but no source calls ${n === 1 ? "it an empty building" : "them empty buildings"}. Most bunkers, tunnels and mines are like that.`]
+    : [hiddenSaid(), hidden.nearest ? `The nearest is ${hidden.nearest.name}.` : "Weak leads may be among them."];
+  setHtml(box, `${svg(UI.pin)}<b>${esc(title)}</b><p>${esc(about)}</p><div class="row">`
+    + (hidden ? `<button type="button" class="btn accent" data-reveal="${hidden.level}">Show ${n === 1 ? "it" : `all ${fmtN(n)}`}</button>` : "")
+    + '<button type="button" class="btn" data-zoom-out>Zoom out</button></div>');
 }
 
 function renderList() {
@@ -1463,33 +1807,58 @@ function renderList() {
   if (!d) return;
   const n = d.total;
   const noData = S.status && !S.status.sites.total;
-  $("listTitle").textContent = n ? `${fmtN(n)} place${n === 1 ? "" : "s"} in view` : "No places in view";
-  const order = { evidence: "Strongest evidence first", newest: "Most recently added first" }[S.sort];
-  const hidden = S.hidden && S.hidden.n;
-  $("listSub").textContent = n ? (order || (S.listNear === "you" ? "Nearest to you first" : "Nearest to the middle of the map first"))
-      + (hidden ? ` · ${fmtN(hidden)} hidden by your filters` : "")
-    : hidden ? hiddenSaid() : noData ? "The UK database is still being built" : "Zoom out, move the map or loosen the filters";
-  $("applyFilters").textContent = n ? `Show ${fmtN(n)} place${n === 1 ? "" : "s"}` : "No places match here";
+  const hidden = (S.hidden && S.hidden.n) || 0;
+  const best = hidden && S.hidden.level === "best";
+  const order = { evidence: "strongest evidence first", newest: "newest on the map first" }[S.sort]
+    || (S.listNear === "you" ? "nearest to you first" : "nearest first");
+  const sub = onlyEmpty() ? `Derelict or empty, ${order}` : order[0].toUpperCase() + order.slice(1);
+  if (!S.failed) {
+    setText($("listTitle"), !n ? "No places in view" : best ? `${fmtN(n)} of ${fmtN(n + hidden)} best spots` : `${plural(n, "place")} in view`);
+    setText($("listSub"), n ? (hidden && !best ? `${fmtN(hidden)} more hidden by your filters` : sub)
+      : hidden ? (best ? `${plural(hidden, "best spot")} not known to be empty` : hiddenSaid())
+      : noData ? "The UK database is still being built" : "Zoom out or move the map");
+  }
+  setText($("applyFilters"), n ? `Show ${plural(n, "place")}` : "No places match here");
+  // Picking out the mines and finding none is the filter for empty buildings at work: say so where it's set.
+  $("applyNote").hidden = !best || !(pickedCats().length || !n);
+  if (best) setHtml($("applyNote"), `${fmtN(hidden)} more, not known to be empty. `
+    + '<button type="button" class="linkbtn" data-any-state>Include them</button>');
   renderLocCard();
   renderHiddenCard();
-  $("list").innerHTML = d.sites.map(s => `
+  renderEmpty(noData);
+  setHtml($("list"), d.sites.map(s => `
     <li><button type="button" class="item ${esc(s.strength)}" data-key="${esc(s.key)}">
       ${badge(s.category)}
       <span><span class="name">${esc(s.name)}${s.added ? '<span class="new">NEW</span>' : ""}${listMark(s.key)}</span>
-        <span class="meta">${esc(s.condition)} · ${esc(catLabel(s.category))}${s.entrance_count ? ` · ${s.entrance_count} ways in` : ""}</span></span>
+        <span class="meta">${esc(s.condition)} · ${esc(catLabel(s.category))}${s.entrance_count ? ` · ${waysIn(s.entrance_count)}` : ""}</span></span>
       <span class="dist">${fmtDist(s.distance_m)}</span>
-    </button></li>`).join("");
+    </button></li>`).join(""));
   renderSavedBtn();
   const note = $("listNote");
   note.hidden = !(n > d.sites.length || (!n && noData));
-  note.textContent = n > d.sites.length ? `Showing the nearest ${d.sites.length} of ${fmtN(n)}. Zoom in to see the rest.`
+  const first = { evidence: "strongest", newest: "newest" }[S.sort] || "nearest";
+  note.textContent = n > d.sites.length ? `Showing the ${first} ${d.sites.length} of ${fmtN(n)}. Zoom in to see the rest.`
     : "Places will appear here as the update fills in.";
+}
+
+// The row under the pointer (or the keyboard) lights up its pin, where it has one to itself.
+function lightPin(row) {
+  const key = row && row.dataset.key;
+  if (S.hot === key) return;
+  for (const [k, on] of [[S.hot, false], [key, true]]) {
+    const marker = k && S.markers.get(k), pin = marker && marker.getElement() && marker.getElement().firstElementChild;
+    if (!pin) continue;
+    pin.classList.toggle("hot", on);
+    if (on) marker.restZ = marker.options.zIndexOffset;
+    marker.setZIndexOffset(on ? 2500 : marker.restZ || 0);
+  }
+  S.hot = key;
 }
 
 function renderLocCard() {
   const card = $("locCard");
   card.hidden = S.loc.wanted || !("geolocation" in navigator) || !window.isSecureContext;
-  if (!card.hidden) card.innerHTML = `${svg(UI.locate)}<span class="grow"><b>Find places near you</b><small>Uses your location to centre the map and sort by distance. It stays in your browser.</small></span>`;
+  if (!card.hidden) card.innerHTML = `${svg(UI.locate)}<span class="grow"><b>Find places near you</b><small>Stays in your browser</small></span>`;
 }
 
 // ---------- one place ----------
@@ -1498,23 +1867,27 @@ const hashKey = () => {
   try { return m ? decodeURIComponent(m[1]) : null; } catch (_) { return null; }
 };
 
-async function openSite(key, { pan = false, push = true } = {}) {
+async function openSite(key, { pan = false, push = true, back = null } = {}) {
   const wasSite = S.view === "site";
+  if (pan) unfollow();      // or the next word from the GPS would take the map straight back to you
   S.selected = key;
   if (S.savedNews[key]) markSeen([key]);
   if (push && hashKey() !== key) {
     const url = `#site=${encodeURIComponent(key)}`;
-    if (wasSite && history.state && history.state.site) history.replaceState({ site: key }, "", url);
+    if (wasSite && (onStep("site") || onStep("card"))) history.replaceState({ site: key }, "", url);
     else history.pushState({ site: key }, "", url);
   }
   show("site", !wide() && Sheet.snap === "full" ? "full" : "half");
-  $("detail").innerHTML = `<div class="site-head" data-drag><div class="grow"><p>Loading…</p></div>${closeButton()}</div>`;
+  if (!wasSite) S.back = back;
+  const known = knownPlace(key);     // its name, straight away, from the map or the list
+  $("detail").innerHTML = `${closeBar()}<div class="site-head" data-drag>${known ? badge(known.category, "big") : ""}<div class="grow">`
+    + `<h2>${known ? esc(known.name) : ""}</h2><p>Loading…</p></div></div>`;
+  focusTitle();
   let site;
   try { site = await api(`/api/site/${encodeURIComponent(key)}`); } catch (err) {
     if (S.selected !== key) return;
-    const known = knownPlace(key);
     if (!known) {
-      $("detail").innerHTML = `<div class="site-head" data-drag><p class="err grow">${esc(err.message)}</p>${closeButton()}</div>`;
+      $("detail").innerHTML = `${closeBar()}<div class="site-head" data-drag><p class="err grow">${esc(err.message)}</p></div>`;
       return;
     }
     site = { ...known, reasons: [], detail: {}, links: {}, entrances: [], aliases: known.aliases || [], partial: err.message };
@@ -1524,7 +1897,9 @@ async function openSite(key, { pan = false, push = true } = {}) {
   drawSelected(site);
   if (pan) centerOn([site.lat, site.lng], Math.max(S.map.getZoom(), 16));
   else ensureVisible([site.lat, site.lng]);
+  const hadFocus = document.activeElement === document.body || $("detail").contains(document.activeElement);
   renderSite(site);
+  if (hadFocus) focusTitle();
   renderEntrances();
   drawEntrances(site);
   renderBearing();
@@ -1549,16 +1924,22 @@ function knownPlace(key) {
 }
 
 function closeSite(popping = false) {
-  if (!popping && history.state && history.state.site) { history.back(); return; }  // popstate comes back here
+  if (!popping && onStep("card")) { showLayers(false, false); history.go(-2); return; }   // the layers card was open over it
+  if (!popping && onStep("site")) { history.back(); return; }  // popstate comes back here
   if (!popping && location.hash) history.replaceState(null, "", location.pathname + location.search);
   S.selected = null;
   S.site = null;
   clearSelected();
   stopCompass();
-  if (S.view === "site") backToList();
+  if (S.view !== "site") return;
+  const back = S.back;
+  S.back = null;
+  if (back) goBackTo(back);
+  else if (onStep("panel")) openPanel(history.state.panel);
+  else backToList();
 }
 
-const closeButton = (label = "Close") => `<button type="button" class="icon-btn" data-close aria-label="${label}">${svg(UI.close)}</button>`;
+const closeBar = () => `<div class="stay"><button type="button" class="icon-btn" data-close aria-label="Close">${svg(UI.close)}</button></div>`;
 
 function isApple() {
   return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -1598,6 +1979,10 @@ function openDirections(site) {
   $("navRemember").checked = false;
   $("navMenu").hidden = false;
   S.navFor = site;
+  const at = document.querySelector("[data-directions]")?.getBoundingClientRect();
+  Object.assign($("navMenu").style, wide() && at
+    ? { left: `${at.left}px`, top: `${Math.max(12, Math.min(at.bottom + 8, window.innerHeight - $("navMenu").offsetHeight - 12))}px` }
+    : { left: "", top: "" });
   $("navApps").querySelector("button").focus();
 }
 
@@ -1619,7 +2004,12 @@ function initDirections() {
   document.addEventListener("click", e => {
     if (!$("navMenu").hidden && !e.target.closest("#navMenu, [data-directions]")) $("navMenu").hidden = true;
   });
-  document.addEventListener("keydown", e => { if (e.key === "Escape") $("navMenu").hidden = true; });
+  document.addEventListener("keydown", e => {     // before the page's own Escape, which would close the place as well
+    if (e.key !== "Escape" || $("navMenu").hidden) return;
+    e.stopImmediatePropagation();
+    $("navMenu").hidden = true;
+    document.querySelector("[data-directions]")?.focus();
+  }, true);
   $("mapsApp").addEventListener("change", () => savePrefs({ mapsApp: $("mapsApp").value || null }));
   renderMapsSetting();
 }
@@ -1709,7 +2099,8 @@ async function loadReports(site) {
     if (S.site !== site) return;
     const mine = data.mine || {};
     markReported(site.key, !!data.mine);
-    S.myReport = { site, difficulty: mine.difficulty || null, access: mine.access || null, tags: [...(mine.tags || [])],
+    const open = !!(S.myReport && S.myReport.site.key === site.key && S.myReport.open);
+    S.myReport = { site, open, difficulty: mine.difficulty || null, access: mine.access || null, tags: [...(mine.tags || [])],
                    said: { reported: site.reported, reported_as: site.reported_as, reported_by: site.reported_by } };
     renderReports(data);
   } catch (_) {
@@ -1719,6 +2110,7 @@ async function loadReports(site) {
 
 function renderReports(data) {
   const r = data.summary, mine = S.myReport;
+  S.reportData = data;
   const on = yes => `aria-pressed="${yes}"`;
   const share = (k, n) => `${n ? Math.round(100 * k / n) : 0}%`;
   let card = '<p class="rep-empty">No reports from visitors in the last three years.</p>';
@@ -1744,20 +2136,23 @@ function renderReports(data) {
       + `${marked(h)[0].toUpperCase()}${marked(h).slice(1)}${h.difficulty ? ` · ${h.difficulty}/5` : ""}</span></li>`).join("")}
     </ul></div></details>` : "";
   const groups = [["condition", "Condition"], ["security", "Security"], ["status", "Status"]];
-  $("reports").innerHTML = `${card}${log}
+  const form = !mine.open ? `<button type="button" class="btn rep-open" data-report-open aria-expanded="false">${svg(UI.report)}${data.mine
+      ? `Change your report <small>· ${esc(fmtDay(data.mine.at))}</small>` : "Been here? Say what you found"}</button>` : `
     <div class="rep-mine">
+      <p class="note">Sent as you tap, without your name, and shown to everyone.</p>
       <div class="rep-mine-head"><b>Your report${data.mine ? ` <small>· ${esc(fmtDay(data.mine.at))}</small>` : ""}</b>
         ${data.mine ? '<button type="button" class="linkbtn" data-report-clear>Remove</button>' : ""}</div>
       <div class="rep-row"><span class="rep-label">Access difficulty, from 1 (walk in) to 5 (very hard)</span>
         <div class="seg" role="group" aria-label="Access difficulty">${[1, 2, 3, 4, 5].map(n =>
           `<button type="button" data-difficulty="${n}" ${on(mine.difficulty === n)} title="${DIFFICULTY[n]}">${n}</button>`).join("")}</div></div>
       <div class="rep-row"><span class="rep-label">Could you get in?</span>
-        <div class="seg">${[["accessible", "Accessible"], ["inaccessible", "Inaccessible"]].map(([a, label]) =>
+        <div class="seg" role="group" aria-label="Could you get in?">${[["accessible", "Accessible"], ["inaccessible", "Inaccessible"]].map(([a, label]) =>
           `<button type="button" data-access="${a}" ${on(mine.access === a)}>${label}</button>`).join("")}</div></div>
       ${groups.map(([group, label]) => `<div class="rep-row"><span class="rep-label">${label}</span>
-        <div class="chips">${REPORT_TAGS.filter(t => t[2] === group).map(([k, l]) =>
+        <div class="chips" role="group" aria-label="${label}">${REPORT_TAGS.filter(t => t[2] === group).map(([k, l]) =>
           `<button type="button" class="chip" data-tag="${esc(k)}" ${on(mine.tags.includes(k))}>${esc(l)}</button>`).join("")}</div></div>`).join("")}
     </div>`;
+  $("reports").innerHTML = `${card}${log}${form}`;
   // The newest word on the place may be a visitor's, just now: say so under its name without waiting for a rebuild.
   const site = mine.site, latest = r && r.latest;
   Object.assign(site, latest && (!mine.said.reported || latest > mine.said.reported)
@@ -1815,7 +2210,7 @@ function lastReported(site) {
   if (!said) return "";
   const from = (SOURCE_ABOUT[last.source] || [])[0]
     || ({ osm: "OpenStreetMap", wikidata: "Wikidata", reports: "visitors" })[last.source] || "";
-  return `<p class="when">Last update: ${esc(said)}${from ? ` (${esc(from)})` : ""}</p>`;
+  return `<p class="when">Last update: ${esc(said.replace(/^last /, ""))}${from ? ` (${esc(from)})` : ""}</p>`;
 }
 
 function registerLinks(m) {
@@ -1894,9 +2289,8 @@ function renderSite(site) {
   const osm = (site.detail.osm || [])[0];
   const tags = osm ? Object.entries(osm.tags).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("") : "";
   const coords = `${site.lat.toFixed(6)}, ${site.lng.toFixed(6)}`;
-  const gridRef = site.grid_ref
-    ? `<span>Grid ref <button type="button" class="linkbtn" data-copy="${esc(site.grid_ref)}" title="Copy">${esc(site.grid_ref)}</button></span> · ` : "";
-  $("detail").innerHTML = `
+  const copyBtn = (text, what) => `<button type="button" class="btn small" data-copy="${esc(text)}" aria-label="Copy the ${what}, ${esc(text)}">${esc(text)}${svg(UI.copy)}</button>`;
+  $("detail").innerHTML = `${closeBar()}
     <div class="site-head" data-drag>
       ${badge(site.category, "big")}
       <div class="grow"><h2>${esc(site.name)}${site.added ? '<span class="new">NEW</span>' : ""}</h2>
@@ -1904,7 +2298,6 @@ function renderSite(site) {
         ${lastReported(site)}
         ${(site.aliases || []).length ? `<p class="aka">Also known as ${esc(site.aliases.join(", "))}</p>` : ""}
         <button type="button" class="bearing" id="bearing" hidden>${svg(UI.arrow)}<span class="bearing-text"></span><small></small></button></div>
-      ${closeButton()}
     </div>
     <div class="actions">
       <button type="button" class="act primary" data-directions
@@ -1913,20 +2306,21 @@ function renderSite(site) {
       <button type="button" class="act" data-save="been" aria-pressed="${savedState(site.key) === "been"}">${svg(UI.check)}Been here</button>
       <button type="button" class="act" data-share>${svg(UI.share)}Share</button>
       <a class="act" href="${safeUrl(lk.streetview)}" target="_blank" rel="noopener">${svg(UI.person)}Street View</a>
-      <button type="button" class="act" data-copy="${coords}">${svg(UI.copy)}Copy location</button>
+      <button type="button" class="act" data-copy="${coords}" aria-label="Copy location" title="Copy location: ${coords}">${svg(UI.copy)}Copy</button>
     </div>
     <div class="block"><h3>Why it's on the map${strength}</h3>
       ${site.partial ? `<p class="note">${esc(site.partial)} The full details will load when you're back online.</p>` : ""}
       <ul class="reasons">${site.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul></div>
     <div class="block rep"><h3>What visitors found</h3><div id="reports"><p class="note">Looking…</p></div></div>
     <div class="block"><h3>Street-level photos</h3><div class="photos" id="photos"><p class="note">Looking…</p></div></div>
-    ${(site.entrances || []).length ? `<div class="block"><h3>${site.entrances.length} ways in</h3><div id="entrances"></div></div>` : ""}
+    ${(site.entrances || []).length ? `<div class="block"><h3>${waysIn(site.entrances.length)}</h3><div id="entrances"></div></div>` : ""}
     <div class="block"><h3>Getting there</h3><div id="getThere"><p class="note">Looking at the paths around it…</p></div></div>
     <div class="block"><h3>Your notes</h3>
       <textarea class="notes" id="noteBox" placeholder="Access, what's inside, when you went… Only kept on this device.">${esc((S.saved[site.key] || {}).note || "")}</textarea></div>
     <div class="block"><h3>Where it comes from</h3>
       ${renderSources(site)}
-      <p class="note src-note">${gridRef}<span>${coords}</span>${site.first_seen ? ` · <span>first seen ${esc(site.first_seen.slice(0, 10))}</span>` : ""}</p>
+      <div class="copies">${site.grid_ref ? copyBtn(site.grid_ref, "grid reference") : ""}${copyBtn(coords, "latitude and longitude")}</div>
+      ${site.first_seen ? `<p class="note" style="margin-top:8px">On this map since ${esc(fmtDay(site.first_seen))}</p>` : ""}
       ${tags ? `<details class="box"><summary>OpenStreetMap tags</summary><div><table class="tags">${tags}</table></div></details>` : ""}
     </div>
     <div class="block"><h3>Dig deeper</h3><div class="dig">${researchLinks(site)}</div></div>
@@ -1961,7 +2355,7 @@ function showPoint(lat, lng, label) {
   const at = L.latLng(lat, lng);
   const dot = L.circleMarker(at, { radius: 9, color: "#fff", weight: 3, fillColor: "#0f172a", fillOpacity: 0.9 })
     .bindTooltip(label, { permanent: true, direction: "top", offset: [0, -8] }).addTo(S.selLayer);
-  if (S.site) S.map.fitBounds(L.latLngBounds([at, [S.site.lat, S.site.lng]]), { ...mapPadding(), maxZoom: 17 });
+  if (S.site) ownMove(() => S.map.fitBounds(L.latLngBounds([at, [S.site.lat, S.site.lng]]), { ...mapPadding(), maxZoom: 17 }));
   setTimeout(() => S.selLayer.removeLayer(dot), 8000);
 }
 
@@ -2212,6 +2606,7 @@ function onLocateButton() {
   if (!S.loc.wanted) { startLocate(); return; }
   if (!S.loc.pos) { toast("Still finding your location…"); return; }
   S.loc.follow = true;
+  if (S.back) S.back.moved = true;
   centerOn([S.loc.pos.lat, S.loc.pos.lng], Math.max(S.map.getZoom(), 14));
   renderLocBtn();
 }
@@ -2263,26 +2658,27 @@ function renderStatus(st) {
   const last = Object.values(st.sources).map(s => s.last_update).filter(Boolean).sort().pop();
   const errors = Object.values(st.sources).filter(s => s.error);
   const partial = Object.values(st.sources).some(s => s.shortfall);
+  setText($("sourcesSum"), `${Object.keys(st.sources).length} sources${running.length ? " · updating now" : ""}`);
   $("dataSummary").innerHTML = st.sites.total
-    ? `${fmtN(st.sites.total)} places across the UK · updated ${ago(last)}${errors.length ? ' · <span class="err">update problem</span>'
+    ? `${fmtN(st.sites.total)} places · updated ${ago(last)}${BOOT.read_only ? "" : errors.length ? ' · <span class="err">update problem</span>'
       : partial ? ' · <span class="err">some sources incomplete</span>' : ""}`
     : "No data yet";
 
   const controls = (key, s) => BOOT.read_only ? ""
     : s.running ? `<button type="button" class="btn small" data-pause="${key}">Pause</button>`
-    : `<button type="button" class="btn small accent" data-update="${key}">Update now</button>`;
-  $("sources").innerHTML = Object.entries(st.sources).map(([key, s]) => `
-    <div class="source">
-      <h3><span>${esc(s.label)}</span>${controls(key, s)}</h3>
-      <p class="note">${s.running ? `${esc(s.stage)} ${s.total ? `${fmtN(s.done)} / ${fmtN(s.total)}` : s.done ? fmtN(s.done) : ""}`
-        : `Last updated ${ago(s.last_update)}${s.next_due && st.auto_update ? ` · next ${new Date(s.next_due).toLocaleDateString()}` : ""}`}</p>
+    : `<button type="button" class="btn small" data-update="${key}">Update now</button>`;
+  // Visitors to a public copy can't do anything about a failed update, so they're told what it means, not what broke.
+  const trouble = s => (s.error ? (BOOT.read_only ? `<p class="note">The last update didn't finish, so this is from ${esc(fmtDay(s.last_update) || "before then")}.</p>`
+      : `<p class="err">${esc(s.error)}</p>`) : "")
+    + (s.shortfall ? `<p class="${BOOT.read_only ? "note" : "err"}">Last update incomplete: ${esc(s.shortfall)}</p>` : "");
+  setHtml($("sources"), Object.entries(st.sources).map(([key, s]) => `
+    <li><div class="grow"><b>${esc(s.label)}</b>
+      <p class="note">${s.running ? `${esc(s.stage || "Working")} ${s.total ? `${fmtN(s.done)} / ${fmtN(s.total)}` : s.done ? fmtN(s.done) : ""}`
+        : [`${fmtN(st.items[key])} items`, `updated ${ago(s.last_update)}`, s.next_due && st.auto_update && `next ${fmtDay(s.next_due)}`].filter(Boolean).join(" · ")}</p>
       ${s.running && s.total ? `<div class="bar"><i style="width:${100 * s.done / s.total}%"></i></div>` : ""}
-      ${key === "osm" && s.data_as_of ? `<p class="note">Map data as of ${new Date(s.data_as_of).toLocaleString()}</p>` : ""}
-      ${key === "wikidata" && s.tiles && Object.keys(s.tiles).length ? `<p class="note">Areas: ${fmtN((s.tiles.done || 0) + (s.tiles.failed || 0))} done${s.tiles.pending ? `, ${fmtN(s.tiles.pending)} to go` : ""}${s.tiles.failed ? `, ${fmtN(s.tiles.failed)} failed` : ""}</p>` : ""}
-      <p class="note">${fmtN(st.items[key])} items</p>
-      ${s.error ? `<p class="err">${esc(s.error)}</p>` : ""}
-      ${s.shortfall ? `<p class="err">Last update incomplete: ${esc(s.shortfall)}</p>` : ""}
-    </div>`).join("");
+      ${key === "osm" && s.data_as_of ? `<p class="note">Map data as of ${esc(fmtDay(s.data_as_of))}</p>` : ""}
+      ${key === "wikidata" && s.tiles && Object.keys(s.tiles).length && !BOOT.read_only ? `<p class="note">Areas: ${fmtN((s.tiles.done || 0) + (s.tiles.failed || 0))} done${s.tiles.pending ? `, ${fmtN(s.tiles.pending)} to go` : ""}${s.tiles.failed ? `, ${fmtN(s.tiles.failed)} failed` : ""}</p>` : ""}
+      ${trouble(s)}</div>${controls(key, s)}</li>`).join(""));
   if (document.activeElement !== $("updateDays")) $("updateDays").value = st.update_days;
   $("autoUpdate").checked = st.auto_update;
   $("dataDir").textContent = st.data_dir ? `Stored in ${st.data_dir} (the UK map extract is about 2.3 GB).` : "";
@@ -2308,8 +2704,11 @@ async function pollStatus() {
 
 async function checkNewSinceVisit() {
   if (!S.prevVisit) return;
+  const p = filterParams();      // counted as the filters have it, or tapping it could show none of them
+  p.set("added_since", S.prevVisit);
+  p.set("limit", "0");
   try {
-    const data = await api(`/api/list?${new URLSearchParams({ added_since: S.prevVisit, limit: "0" })}`);
+    const data = await api(`/api/list?${p}`);
     S.newSince = data.total || 0;
     renderNewCard();
   } catch (_) { /* not important */ }
@@ -2321,7 +2720,7 @@ function renderNewCard() {
   $("newCard").hidden = !n;
   if (!n) return;
   const [said, tap] = only ? ["Showing only what's new since your last visit", "Tap to show everything again"]
-    : [`${fmtN(n)} new place${n === 1 ? "" : "s"} since your last visit`, "Tap to show only those"];
+    : [`${plural(n, "new place")} across the UK since your last visit`, "Tap to show only those"];
   $("newCard").innerHTML = `${svg(UI.new)}<span class="grow"><b>${said}</b><small>${tap}</small></span>`;
   $("newCard").setAttribute("aria-pressed", String(only));
 }
@@ -2361,8 +2760,9 @@ function initialCategories(prefs) {
 function initFilters() {
   const prefs = loadPrefs();
   const on = initialCategories(prefs);
+  const some = on.size < BOOT.categories.length;
   $("catChips").innerHTML = BOOT.categories.map(([k, label]) =>
-    `<button type="button" class="cat" data-cat="${esc(k)}" style="--c:${colour(k)}" aria-pressed="${on.has(k)}">${badge(k, "sm")}<span>${esc(label)}</span></button>`).join("");
+    `<button type="button" class="cat" data-cat="${esc(k)}" style="--c:${colour(k)}" aria-pressed="${some && on.has(k)}">${badge(k, "sm")}<span>${esc(label)}</span></button>`).join("");
   $("weak").checked = !!prefs.weak;
   $("vacancy").checked = prefs.vacancy !== false;
   $("vacancyBlock").hidden = prefs.best === false;
@@ -2370,7 +2770,8 @@ function initFilters() {
   $("weakBlock").hidden = $("best").checked;
   const onSources = initialSources(prefs);
   $("srcChecks").innerHTML = BOOT.sources.map(([key, label]) =>
-    `<label><input type="checkbox" value="${esc(key)}"${onSources.has(key) ? " checked" : ""}> ${esc(label)}</label>`).join("");
+    `<div class="srow"><label><input type="checkbox" value="${esc(key)}"${onSources.has(key) ? " checked" : ""}> ${esc(label)}</label>`
+    + `<button type="button" class="linkbtn" data-only="${esc(key)}" aria-label="Only ${esc(label)}">Only</button></div>`).join("");
 
   $("dateKind").innerHTML = '<option value="">Any time</option>'
     + BOOT.date_filters.map(([key, label]) => `<option value="${key}">${esc(label)}</option>`).join("");
@@ -2381,18 +2782,21 @@ function initFilters() {
   $("dateUnit").value = ["days", "months", "years"].includes(date.unit) ? date.unit : "years";
   renderDateFilter();
   renderSourceSummary();
+  renderCats();
   const changed = () => {
-    S.revealed = false;           // choosing filters means wanting them
+    S.revealed = "";              // choosing filters means wanting them
     $("weakBlock").hidden = $("best").checked;
     $("vacancyBlock").hidden = !$("best").checked;
     renderDateFilter();
     renderSourceSummary();
+    renderCats();
     savePrefs({ categories: selectedCats(), knownCategories: BOOT.categories.map(c => c[0]), weak: $("weak").checked,
                 best: $("best").checked, vacancy: $("vacancy").checked,
                 date: { kind: $("dateKind").value, op: $("dateOp").value, n: Number($("dateN").value) || 1,
                         unit: $("dateUnit").value },
                 sources: pickedSources(), knownSources: BOOT.sources.map(s => s[0]) });
     renderFilterCount();
+    checkNewSinceVisit();
     renderNewCard();
     scheduleFetch(0);
   };
@@ -2400,12 +2804,25 @@ function initFilters() {
     const chip = e.target.closest(".cat");
     if (!chip) return;
     chip.setAttribute("aria-pressed", String(chip.getAttribute("aria-pressed") !== "true"));
-    if (!selectedCats().length) chip.setAttribute("aria-pressed", "true");  // never filter out everything
+    if (pickedCats().length === BOOT.categories.length) noCats();             // all of them is the same as none picked
     changed();
   });
-  $("allCats").addEventListener("click", () => {
-    for (const c of document.querySelectorAll("#catChips .cat")) c.setAttribute("aria-pressed", "true");
+  const noCats = () => { for (const c of document.querySelectorAll("#catChips .cat")) c.setAttribute("aria-pressed", "false"); };
+  $("allCats").addEventListener("click", () => { noCats(); changed(); });
+  const tickSources = only => {
+    for (const box of document.querySelectorAll("#srcChecks input")) box.checked = !only || box.value === only;
     changed();
+  };
+  $("srcChecks").addEventListener("click", e => {
+    const only = e.target.closest("[data-only]");
+    if (only) tickSources(only.dataset.only);
+  });
+  $("allSrcs").addEventListener("click", () => tickSources(null));
+  $("applyNote").addEventListener("click", e => {
+    if (!e.target.closest("[data-any-state]")) return;
+    $("vacancy").checked = false;
+    changed();
+    $("applyFilters").focus({ preventScroll: true });
   });
   $("weak").addEventListener("change", changed);
   $("vacancy").addEventListener("change", changed);
@@ -2418,7 +2835,7 @@ function initFilters() {
   for (const id of ["dateKind", "dateOp", "dateUnit"]) $(id).addEventListener("change", changed);
   $("dateN").addEventListener("input", changed);
   $("resetFilters").addEventListener("click", () => {
-    for (const c of document.querySelectorAll("#catChips .cat")) c.setAttribute("aria-pressed", "true");
+    noCats();
     $("weak").checked = false;
     $("best").checked = true;
     $("vacancy").checked = true;
@@ -2465,9 +2882,9 @@ function initControls() {
     + `Licence: ${(BOOT.credits || []).filter(ogl).map(registerLink).join(", ")}.`
     + (BOOT.credits || []).filter(c => !ogl(c)).map(c => ` ${registerLink(c)}: ${esc(c[2])}.`).join("");
 
-  $("menuBtn").addEventListener("click", () => (S.view === "data" ? backToList() : show("data", "full")));
-  $("filterBtn").addEventListener("click", () => (S.view === "filters" ? backToList() : show("filters", "full")));
-  $("statusCard").addEventListener("click", () => show("data", "full"));
+  $("menuBtn").addEventListener("click", () => (S.view === "data" ? closePanel() : openPanel("data")));
+  $("filterBtn").addEventListener("click", () => (S.view === "filters" ? closePanel() : openPanel("filters")));
+  $("statusCard").addEventListener("click", () => openPanel("data"));
   S.saved = loadSaved();
   S.reported = loadReported();
   syncReported();
@@ -2475,7 +2892,7 @@ function initControls() {
   $("keepAll").addEventListener("click", keepEverything);
   $("clearKept").addEventListener("click", clearKept);
   renderSavedBtn();
-  $("savedBtn").addEventListener("click", () => { show("saved", "full"); renderSaved(); });
+  $("savedBtn").addEventListener("click", () => openPanel("saved"));
   $("savedGpx").addEventListener("click", savedGpx);
   $("sheet").addEventListener("input", e => { if (e.target.id === "noteBox") onNoteInput(); });
   window.addEventListener("storage", e => {   // another tab changed them
@@ -2486,7 +2903,21 @@ function initControls() {
     $("newMode").value = $("newMode").value === "visit" ? "" : "visit";
     $("newMode").dispatchEvent(new Event("change"));
   });
-  $("hiddenCard").addEventListener("click", () => reveal(!S.revealed));
+  $("hiddenCard").addEventListener("click", () => {
+    const more = !S.revealed;
+    reveal(more ? S.hidden.level : "");
+    if (more) $("sheetBody").scrollTop = 0;
+  });
+  $("retryCard").addEventListener("click", () => scheduleFetch(0));
+  $("emptyBox").addEventListener("click", e => {
+    const more = e.target.closest("[data-reveal]");
+    if (more) reveal(more.dataset.reveal);
+    else if (e.target.closest("[data-zoom-out]")) S.map.zoomOut(2);
+  });
+  if (CAN_HOVER) {
+    $("list").addEventListener("mouseover", e => lightPin(e.target.closest(".item")));
+    $("list").addEventListener("mouseleave", () => lightPin(null));
+  }
   $("locBtn").addEventListener("click", onLocateButton);
   $("layersBtn").addEventListener("click", () => showLayers($("layersPanel").hidden));
   $("lidarBtn").addEventListener("click", toggleLidar);
@@ -2499,9 +2930,15 @@ function initControls() {
   $("sheet").addEventListener("click", e => {
     const choice = e.target.closest("#reports [data-difficulty], #reports [data-access], #reports [data-tag], #reports [data-report-clear]");
     if (choice) { onReportChoice(choice); return; }
+    if (e.target.closest("[data-report-open]") && S.myReport) {
+      S.myReport.open = true;
+      renderReports(S.reportData);
+      $("reports").querySelector(".rep-mine button").focus({ preventScroll: true });
+      return;
+    }
     const item = e.target.closest(".item[data-key]");
-    if (item) { openSite(item.dataset.key, { pan: true }); return; }
-    if (e.target.closest("[data-close]")) { S.view === "site" ? closeSite() : backToList(); return; }
+    if (item) { openSite(item.dataset.key, { pan: true, back: whereYouWere(item.dataset.key) }); return; }
+    if (e.target.closest("[data-close]")) { S.view === "site" ? closeSite() : closePanel(); return; }
     if (e.target.closest("[data-directions]") && S.site) { openDirections(S.site); return; }
     if (e.target.closest("[data-share]") && S.site) { shareSite(S.site); return; }
     const save = e.target.closest("[data-save]");
@@ -2510,11 +2947,11 @@ function initControls() {
     const way = e.target.closest("[data-point]");
     if (way) { const [lat, lng] = way.dataset.point.split(",").map(Number); showPoint(lat, lng, way.dataset.label); return; }
     const savedRow = e.target.closest("[data-saved-key]");
-    if (savedRow) { openSite(savedRow.dataset.savedKey, { pan: true }); return; }
+    if (savedRow) { openSite(savedRow.dataset.savedKey, { pan: true, back: whereYouWere(savedRow.dataset.savedKey) }); return; }
     const tab = e.target.closest("[data-tab]");
     if (tab) { S.savedTab = tab.dataset.tab; renderSaved(); return; }
     const copy = e.target.closest("[data-copy]");
-    if (copy) copyText(copy.dataset.copy, "Location copied");
+    if (copy) copyText(copy.dataset.copy, `Copied ${copy.dataset.copy}`);
   });
 
   $("searchInput").addEventListener("input", () => {
@@ -2571,12 +3008,16 @@ function initControls() {
     if (e.key !== "Escape" || e.target === $("searchInput")) return;
     if (!$("layersPanel").hidden) { showLayers(false); $("layersBtn").focus(); return; }
     if (S.view === "site") closeSite();
-    else if (S.view !== "list") backToList();
+    else if (S.view !== "list") closePanel();
   });
   window.addEventListener("popstate", () => {
+    if (!$("navMenu").hidden) { $("navMenu").hidden = true; history.forward(); return; }   // only the menu closes: the place stays
+    if (!$("layersPanel").hidden) { showLayers(false, false); return; }
     const key = hashKey();
-    if (key && key !== S.selected) openSite(key, { pan: true, push: false });
-    else if (!key && S.view === "site") closeSite(true);
+    if (key) { if (key !== S.selected) openSite(key, { pan: true, push: false }); }
+    else if (S.view === "site") closeSite(true);
+    else if (onStep("panel")) { if (S.view !== history.state.panel) openPanel(history.state.panel); }
+    else if (S.view !== "list") backToList();
   });
   window.addEventListener("resize", () => {
     Sheet.set(Sheet.snap);
@@ -3148,7 +3589,7 @@ function renderNotifyNote(on, background) {
 }
 
 async function initSavedNews() {
-  $("savedNewsCard").addEventListener("click", () => { show("saved", "full"); renderSaved(); });
+  $("savedNewsCard").addEventListener("click", () => openPanel("saved"));
   $("savedSeen").addEventListener("click", () => markSeen(Object.keys(S.savedNews)));
   $("savedNotify").addEventListener("change", () => setNotify($("savedNotify").checked));
   let on = false;
@@ -3202,17 +3643,19 @@ async function suggest() {
   }
   if (seq !== suggestSeq || $("searchInput").value.trim() !== q) return;
   S.suggestions = places;
-  const starts = n => n.toLowerCase().startsWith(q.toLowerCase());
-  const leads = places.length && (starts(places[0].name) || (places[0].aliases || []).some(starts));
-  $("suggest").innerHTML = places.map((s, i) => `
-    <li><button type="button" role="option" data-pick="${i}" aria-selected="${leads && i === 0}">
+  // Enter goes to the town, unless what's typed is a place's whole name: "bath" means Bath, not Bathurst Basin.
+  const same = n => (n || "").toLowerCase() === q.toLowerCase();
+  const exact = places.findIndex(s => same(s.name) || (s.aliases || []).some(same));
+  $("suggest").innerHTML = `<li role="none"><button type="button" role="option" tabindex="-1" class="town" id="pick-town" data-pick="town" aria-selected="${exact < 0}">
+      ${svg(UI.pin)}<span><b>Go to “${esc(q)}”</b><small>Town, postcode or landmark</small></span><span></span></button></li>`
+    + places.map((s, i) => `
+    <li role="none"><button type="button" role="option" tabindex="-1" id="pick-${i}" data-pick="${i}" aria-selected="${i === exact}">
       ${badge(s.category, "sm")}
       <span><b>${esc(s.name)}</b><small>${akaMatch(s, q) ? `also known as ${esc(akaMatch(s, q))}` : `${esc(s.condition)} · ${esc(catLabel(s.category))}`}</small></span>
-      <span class="dist">${fmtDist(s.distance_m)}</span></button></li>`).join("")
-    + `<li><button type="button" role="option" class="town" data-pick="town" aria-selected="${!leads}">
-      ${svg(UI.pin)}<span><b>Find “${esc(q)}”</b><small>as a town, postcode or landmark</small></span><span></span></button></li>`;
+      <span class="dist">${fmtDist(s.distance_m)}</span></button></li>`).join("");
   $("suggest").hidden = false;
   $("searchInput").setAttribute("aria-expanded", "true");
+  $("searchInput").setAttribute("aria-activedescendant", exact < 0 ? "pick-town" : `pick-${exact}`);
 }
 
 function akaMatch(site, q) {
@@ -3226,6 +3669,7 @@ function hideSuggestions() {
   suggestSeq++;
   $("suggest").hidden = true;
   $("searchInput").setAttribute("aria-expanded", "false");
+  $("searchInput").removeAttribute("aria-activedescendant");
 }
 
 function moveSuggestion(step) {
@@ -3234,6 +3678,7 @@ function moveSuggestion(step) {
   const at = rows.findIndex(r => r.getAttribute("aria-selected") === "true");
   const next = rows[(at + step + rows.length) % rows.length];
   rows.forEach(r => r.setAttribute("aria-selected", String(r === next)));
+  $("searchInput").setAttribute("aria-activedescendant", next.id);
   next.scrollIntoView({ block: "nearest" });
 }
 
@@ -3241,12 +3686,10 @@ function pickSuggestion(pick) {
   const q = $("searchInput").value.trim();
   hideSuggestions();
   $("searchInput").blur();  // put the phone keyboard away
+  S.back = null;            // you're off somewhere else: closing a place shouldn't take you back from it
   if (pick !== "town") {
     const place = (S.suggestions || [])[Number(pick)];
-    if (place) {
-      if (S.loc.follow) { S.loc.follow = false; renderLocBtn(); }
-      openSite(place.key, { pan: true });
-    }
+    if (place) openSite(place.key, { pan: true });
     return;
   }
   findTown(q);
@@ -3257,16 +3700,18 @@ async function findTown(q) {
   try {
     // Lower case, so "Bath" and "bath" are the same search, kept once.
     const hit = await api(`/api/search?q=${encodeURIComponent(q.trim().toLowerCase())}`);
-    if (S.loc.follow) { S.loc.follow = false; renderLocBtn(); }
+    unfollow();
+    S.back = null;
+    if (!wide()) S.listSnap = "peek";     // what you searched for is on the map: fold the list down
     if (S.view === "site") closeSite();
-    else if (S.view !== "list") backToList();
+    else if (S.view !== "list") closePanel();
     if (!wide()) Sheet.set("peek");
     const [w, s, ea, n] = hit.bbox;
     if (n - s > 0.001) S.map.fitBounds([[s, w], [n, ea]], { ...mapPadding(), maxZoom: 15 });
     else centerOn([hit.lat, hit.lng], 15);
     S.searched = { lat: hit.lat, lng: hit.lng };
     S.hidden = null;
-    S.revealed = false;
+    S.revealed = "";
     scheduleFetch();          // the map may not have moved: the same search again
   } catch (err) {
     toast(navigator.onLine ? err.message
@@ -3293,7 +3738,11 @@ if (BOOT.read_only) {  // public copy: visitors browse, but don't drive updates
   $("settingsBox").hidden = true;
   $("logBox").hidden = true;
   $("publicNote").hidden = false;
+} else {                 // your own copy: its updates come first
+  $("settingsBox").before($("sourcesBox"));
+  $("sourcesBox").open = true;
 }
+if (onStep("panel") || onStep("card")) history.replaceState(null, "", location.href);   // reloaded with something open: it isn't now
 const linked = hashKey();
 if (window.L) {
   initMap();
