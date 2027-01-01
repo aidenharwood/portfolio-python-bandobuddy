@@ -2,6 +2,7 @@ import gzip
 import http.client
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -81,6 +82,29 @@ class WebAppTests(unittest.TestCase):
         handler.wfile = Gone()
         handler._json(200, {"sites": []})
         self.assertTrue(handler.close_connection)
+
+    def test_page_holds_together(self):
+        """The page is one big file with no build step, so nothing else notices a renamed id or an unlabelled button."""
+        page = self.request("GET", "/")[1].decode()
+        markup, script = page.split("<script>", 1)
+        ids = re.findall(r'\sid="([^"$]+)"', markup)
+        self.assertEqual(sorted(ids), sorted(set(ids)))
+        known = set(re.findall(r'\sid="([^"$]+)"', page))          # the ones the script draws, too
+        self.assertEqual(set(re.findall(r'\$\("([\w-]+)"\)', script)) - known, set())
+        # A phone on its side gets the side panel: the stylesheet and the script have to agree when.
+        wide = re.search(r'const WIDE = window\.matchMedia\("([^"]+)"\)', script).group(1)
+        queries = set(re.findall(r"@media (\(min-width: 900px\)[^{]*?) \{", markup))
+        self.assertEqual(queries, {wide})
+        for button in re.findall(r"<button\b([^>]*)></button>", markup):   # an icon alone: a screen reader needs its name
+            self.assertTrue("aria-label=" in button or "hidden" in button, button)
+
+    def test_page_works_like_a_phone_app(self):
+        page = self.request("GET", "/")[1].decode()
+        # Back closes the filters, the menu or Saved rather than leaving the app.
+        self.assertIn('const PANELS = ["saved", "filters", "data"];', page)
+        self.assertIn('if (PANELS.includes(view)) stepIntoPanel(view);', page)
+        # Under 16px an iPhone zooms the page in to type.
+        self.assertRegex(page, r"input, select, textarea\.notes \{ font-size:16px \}")
 
     def test_page(self):
         status, page, resp = self.request("GET", "/")
