@@ -332,6 +332,63 @@ class CrawlTests(unittest.TestCase):
         self.assertTrue(asked and all("ieSearchResults2" in u for u in asked))   # nothing read twice, nor the form
         self.assertIn("SD=02%2F09%2F2026", [u for u in self.web.calls if "tv.example" in u][0])   # a week on, from 5 weeks back
 
+    def test_says_which_councils_turned_it_away(self):
+        path = Path(tempfile.mkdtemp()) / "committee_reports.json"
+        self.run_crawl(committees.Memory(path))
+        self.assertEqual(committees.Memory(path).refused(self.sites), ["Somewhere Down"])
+        self.assertEqual(committees.shortfall(path, self.sites),
+                         "1 of 2 councils turned the search away or didn't answer, so its new reports are missing")
+        was, self.web.answer = self.web.answer, lambda url: Answer(403, "Forbidden")     # then both do
+        self.run_crawl(committees.Memory(path), today=date(2026, 10, 14))
+        self.assertIn("2 of 2 councils", committees.shortfall(path, self.sites))
+        self.web.answer = lambda url: was(url.replace("down.example", "tv.example"))      # and then neither
+        self.run_crawl(committees.Memory(path), today=date(2026, 10, 21))
+        self.assertIsNone(committees.shortfall(path, self.sites))
+
+    def test_looks_again_for_an_address_it_couldnt_find(self):
+        path = Path(tempfile.mkdtemp()) / "committee_reports.json"
+
+        def crawl(point, today):
+            with mock.patch.object(committees, "locate", lambda session, site, council: point):
+                return list(committees.crawl(self.web, self.sites, lambda *a: None, memory=committees.Memory(path),
+                                             gap_s=0, today=today))
+        today = date.today()
+        self.assertEqual(crawl(None, today), [])                       # the address search is down
+        self.assertEqual(len(committees.Memory(path).data["read"]), 3)       # the reports have been read, all the same
+        self.assertEqual(len(committees.Memory(path).unplaced("Test Valley")), 2)
+        self.web.calls.clear()
+        found = crawl((51.0, -1.5), today + timedelta(days=7))
+        self.assertEqual([(r["ref"], r["lat"], r["lng"]) for r in found],
+                         [("22/00362/FULLS", 51.0, -1.5), ("24/00002/FULLN", 51.0, -1.5)])
+        self.assertIn("has not been occupied since", found[0]["sentence"])
+        self.assertEqual(opendata._committee(found[0])["ref"], "Test Valley:22/00362/FULLS")
+        self.assertFalse(any("mgConvert2PDF" in u for u in self.web.calls))  # from what was kept: not read again
+        self.assertEqual(crawl((51.0, -1.5), today + timedelta(days=14)), [])           # once only
+
+        path.unlink()                                                  # an address nobody knows: not for ever
+        crawl(None, today)
+        crawl(None, today + timedelta(days=committees.UNPLACED_DAYS))
+        self.assertEqual(len(committees.Memory(path).unplaced("Test Valley")), 2)
+        crawl(None, today + timedelta(days=committees.UNPLACED_DAYS + 1))
+        self.assertEqual(committees.Memory(path).unplaced("Test Valley"), {})
+
+    def test_an_update_that_missed_councils_says_so(self):
+        tmp = Path(tempfile.mkdtemp())
+        store = Store(tmp / "t.db")
+        fetch = opendata.CommitteeReports(sites=self.sites, gap_s=0)
+        dataset = opendata.Dataset(**{**opendata.DATASETS["committees"].__dict__, "fetch": fetch,
+                                      "shortfall": fetch.shortfall})
+        log = []
+        with mock.patch.dict(opendata.DATASETS, {"committees": dataset}), \
+                mock.patch.object(committees, "locate", lambda session, site, council: (51.0, -1.5)):
+            updater = Updater(store, tmp, session_factory=lambda: self.web, log=log.append, sources=("committees",))
+            updater.run("committees")
+            status = updater.status()["sources"]["committees"]
+        self.assertIn("1 of 2 councils", status["shortfall"])
+        self.assertIsNone(status["error"])                              # it ran to the end: not asked again in an hour
+        self.assertEqual(store.last_finished("committees")["status"], "done")
+        self.assertTrue(any("1 of 2 councils" in line for line in log))
+
     def test_reads_everything_again_when_the_reader_changes(self):
         path = Path(tempfile.mkdtemp()) / "committee_reports.json"
         path.write_text(json.dumps({"read": {"https://tv.example/x.pdf": "2026-10-01"},
@@ -351,7 +408,7 @@ class CrawlTests(unittest.TestCase):
         hit = {"url": "https://chi.example/mgConvert2PDF.aspx?ID=22451&ISATT=1", "item": "", "committee": "Planning Committee",
                "meeting": "2022-01-12"}
         with mock.patch.object(committees, "locate", side_effect=AssertionError("no need to look the address up")):
-            [row] = list(committees._read_report(web, "Chichester", hit, {}))
+            [row] = list(committees._read_report(web, "Chichester", hit, {}, committees.Memory(None)))
         self.assertAlmostEqual(row["lat"], 50.83191, places=4)
         self.assertAlmostEqual(row["lng"], -0.85988, places=4)
         self.assertEqual(row["ref"], "BO/21/00620/FUL")

@@ -91,6 +91,17 @@ class FetcherTests(unittest.TestCase):
         list(only(service, nothing))
         self.assertEqual(service.calls[0][1]["propertyName"], "nprn,lat,long")   # just the columns read
 
+    def test_coflein_by_its_columns_new_names(self):
+        # DataMap Wales renamed lat, long and url in December 2026, and refuses a request for the old ones.
+        service = FakeService([{"totalFeatures": 1, "features": [{"properties": {
+            "nprn": 41054, "name": "Pandy Bach", "site_type": "WOOLLEN MILL", "latitude": 52.486142,
+            "longitude": -3.4359418, "url_en": "https://coflein.gov.uk/en/sites/41054", "lastupdate": "15/09/2025"}}]}])
+        [mill] = opendata.collect(opendata.DATASETS["coflein"], service, nothing)
+        self.assertEqual(service.calls[0][1]["propertyName"],
+                         "nprn,name,site_type,latitude,longitude,url_en,lastupdate")
+        self.assertEqual((mill["ref"], mill["lat"], mill["lng"]), ("41054", 52.486142, -3.4359418))
+        self.assertEqual((mill["url"], mill["reported"]), ("https://coflein.gov.uk/en/sites/41054", "2025-09-15"))
+
     def test_old_os_map_labels(self):
         # GB1900's labels, asked for by what they say, with the position under its own names.
         fetch = opendata.DATASETS["old_maps"].fetch
@@ -219,8 +230,9 @@ class JudgingTests(unittest.TestCase):
         self.assertEqual(canmore["evidence"], "Canmore records an observation post here")
 
         coflein = opendata.DATASETS["coflein"].judge(
-            {"nprn": "41054", "name": "Pandy Bach", "site_type": "WOOLLEN MILL; MILL", "url": "https://coflein/41054"})
-        self.assertEqual(coflein["evidence"], "Coflein records a woollen mill here")
+            {"nprn": "41054", "name": "Pandy Bach", "site_type": "WOOLLEN MILL; MILL", "url_en": "https://coflein/41054"})
+        self.assertEqual((coflein["evidence"], coflein["url"]),
+                         ("Coflein records a woollen mill here", "https://coflein/41054"))
 
         brownfield = opendata.DATASETS["brownfield"].judge(
             {"entity": 7, "site-address": "Rosemary Avenue, Newton Abbot", "notes": "Cleared, awaiting permission"})

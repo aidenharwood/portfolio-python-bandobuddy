@@ -13,7 +13,7 @@ bandobuddy builds its own database of the whole country from **OpenStreetMap**, 
 - **Stays up to date.** Scheduled refreshes apply OpenStreetMap's daily change files instead of downloading the country again. Places are flagged **NEW** when they appear and dropped when they disappear from the data.
 - **Resumable.** Crawls survive restarts: downloads resume, and the Wikidata crawl remembers which areas are finished.
 - **Made for phones.** A full-screen map with a draggable bottom sheet (a side panel on wider screens). It asks for your location when it opens (or tap the location button later) to show where you are and list places nearest first, then get directions (in Apple Maps, Google Maps, Waze or whichever app you choose, once or always) or share a link to a place. Your position is an arrow pointing the way you're facing, from the phone's compass (an iPhone asks first, from a tap of the location button), or the way you're heading while you're on the move; a dot when it can't tell. The location button always brings the map back to you; the floating layers button beside it holds the map style and the overlays.
-- **Live map.** Built with Leaflet and OpenStreetMap tiles, with category icons that group into counts when zoomed out and fill in while an update runs. It also has category and source filters, place search (via Nominatim), [Panoramax](https://panoramax.fr) photos, and CSV/KML/GPX exports.
+- **Live map.** Built with Leaflet and OpenStreetMap tiles, with category icons that group into counts when zoomed out and fill in while an update runs. It also has category and source filters, place search (via Nominatim; if your filters hide places where you searched, it says how many and shows them at a tap), [Panoramax](https://panoramax.fr) photos, and CSV/KML/GPX exports.
 - **Somewhere to start digging.** Each place lists the records it was built from, each linked to its page at the source: the OpenStreetMap object and its edit history, Wikidata and Wikipedia, the register entry, Historic England's official list entry, the planning application. The source's licence sits beside it, and each record gives the dates its source does: when the OpenStreetMap object or Wikidata item was last edited (and when Wikidata says it closed), when the school or care home closed, when the planning application was made and decided, the committee meeting, when the register entry was made and last updated, the survey or return it's from, and for the railway list, when the list was last changed. Under the place's name, *Last update* gives the latest that isn't still to come, and hovering a place on the map says it too. A *Dig deeper* list opens the same spot elsewhere: Ordnance Survey maps of 1888–1915 (National Library of Scotland), satellite imagery since 2014 (Esri Wayback), England's planning and listings map, Geograph and Mapillary photos, Wikipedia nearby, web and explorer-forum searches, the land registry for who owns it, and an OpenStreetMap note for reporting it gone. The grid reference the registers and old maps use is there to copy.
 - **Two modes.** A personal mode with full update controls, and a read-only public mode for hosting.
 
@@ -316,10 +316,11 @@ It also keeps every application to convert a house into flats, about 12,000 sinc
 time, in slices of dates small enough for PlanIt's 5,000 a search (a stopped run carries on where it was), then the
 fortnight's new ones each run, kept in `planit_conversions.json` in the data folder. A house approved for conversion
 into three or more flats, and applied for again a year and a half or more later, never had it done. Golden Hill, at
-Belbins near Romsey, was built in 2004 and never lived in: approved for conversion in 2019 and in 2022, and applied
+Belbins near Romsey, was built in 2004 and never lived in: approved for conversion in 2019 and in 2023, and applied
 for again in 2025. People revise their plans for houses they still live in, so it's a weak lead on its own, a little
 stronger when two approvals have lapsed. A house split in two, or a scheme sent in again a few months on, doesn't
-count.
+count. These houses (a hundred or so) are looked up again like the ones being done up, in the same 90 a run: in 2026
+came an application to knock Golden Hill down and build 57 homes, which makes it a good lead.
 
 ### Planning committee reports
 
@@ -351,7 +352,10 @@ fencing" (boat building until about 1990, car repairs until 1993).
 The first run goes back to 2016, one search per planning committee. After that it asks for the last few weeks'
 papers each week, one search per council. Councils are separate websites, so eight are asked at once, each a
 request a second. Which reports it has read is kept in `committee_reports.json` in the data folder, so nothing is
-read twice. A council that turns a request away is skipped until the next run. Reports more than five years old
+read twice. A council that turns a request away is skipped until the next run, and the **Data** panel says how many
+did: councils increasingly put a check for browsers in front of these sites, which bandobuddy doesn't try to get past.
+When a report's address can't be found, what it said is kept and the address looked up again each run for two
+months. Reports more than five years old
 count for less, and more than ten years old are weak leads, as the building may have been done up or knocked down
 since. An empty shop unit or a cleared site is a weak
 lead too. Pilots on a dozen councils' last few years of papers found a handful of places each time, among them

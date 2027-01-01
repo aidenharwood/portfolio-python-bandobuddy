@@ -418,6 +418,7 @@
       </div>
       <button type="button" class="card" id="statusCard" hidden></button>
       <button type="button" class="card loc" id="locCard" hidden></button>
+      <button type="button" class="card fresh" id="hiddenCard" hidden></button>
       <button type="button" class="card fresh" id="newCard" hidden></button>
       <button type="button" class="card fresh" id="savedNewsCard" hidden></button>
       <ul class="list" id="list"></ul>
@@ -644,6 +645,7 @@ const S = {
   view: "list", listSnap: "peek", sort: "nearest",
   wakeLock: null, installPrompt: null, kept: {}, heading: null, compassOn: false, saved: {}, savedTab: "want", lastMap: null,
   reported: new Set(),
+  searched: null, hidden: null, revealed: false,     // after a search: what the filters hide there (countHidden)
   course: null, orientationOk: null, orientationAsked: false,
   loc: { wanted: false, watch: null, pos: null, follow: false, first: false, quiet: false, auto: false, paused: false, warned: false },
   me: { dot: null, acc: null },
@@ -1307,6 +1309,7 @@ function selectedCats() {
 }
 
 function filterParams() {
+  if (S.revealed) return new URLSearchParams({ weak: "1" });    // everything, whatever the filters say
   const p = new URLSearchParams();
   const cats = selectedCats();
   if (cats.length && cats.length < BOOT.categories.length) p.set("categories", cats.join(","));
@@ -1408,7 +1411,51 @@ async function fetchList() {
   S.list = data;
   if (!view.stale && !view.local) keepInView();
   S.listNear = S.loc.pos ? "you" : "centre";
+  if (S.searched && !b.contains([S.searched.lat, S.searched.lng])) S.searched = S.hidden = null;   // moved on
   renderList();
+  countHidden(bboxOf(b), seq);
+}
+
+// After a search, what the filters are hiding there. They show one place in a hundred to begin with, and searching for
+// the postcode of one they hide gave an empty patch of map, as if nothing were known of it.
+async function countHidden(bbox, seq) {
+  const at = S.searched;
+  if (!at || S.revealed) return;
+  const p = new URLSearchParams({ weak: "1", bbox, near: nearOf(at), sort: "nearest", limit: String(LIST_LIMIT) });
+  let all;
+  try { all = (await apiView(`/api/list?${p}`)).data; } catch (_) { return; }
+  if (seq !== S.listSeq || S.searched !== at || S.revealed) return;
+  const shown = new Set(S.list.sites.map(s => s.key));
+  S.hidden = { n: Math.max(0, all.total - S.list.total),
+               nearest: S.list.total <= S.list.sites.length ? all.sites.find(s => !shown.has(s.key)) : null };
+  renderList();
+  if (!S.hidden.n || S.list.total || wide() || at.said) return;
+  at.said = true;           // on a phone the list is folded away after a search: say so over the map, once
+  toast(`${hiddenSaid()}. Tap to show ${S.hidden.n === 1 ? "it" : "them"}.`, 8000);
+  $("toast").classList.add("action");
+  $("toast").onclick = () => { $("toast").classList.remove("show"); reveal(true); };
+}
+
+const hiddenSaid = () => `Your filters hide ${fmtN(S.hidden.n)} place${S.hidden.n === 1 ? "" : "s"} here`;
+
+// Show everything for now, or go back to the filters, which stay as they were.
+function reveal(on) {
+  S.revealed = on;
+  S.hidden = null;
+  renderHiddenCard();
+  scheduleFetch(0);
+}
+
+function renderHiddenCard() {
+  const card = $("hiddenCard"), hidden = S.hidden;
+  card.hidden = !S.revealed && !(hidden && hidden.n);
+  if (card.hidden) return;
+  const them = hidden && hidden.n === 1 ? "it" : "them";
+  const [said, tap] = S.revealed ? ["Showing every place, weak leads too", "Tap to use your filters again"]
+    : [hiddenSaid(), !hidden.nearest ? `Tap to show ${them}`
+      : `${hidden.n === 1 ? "" : "Nearest to your search: "}${hidden.nearest.name}. Tap to show ${them}`];
+  card.innerHTML = `${svg(UI.filter)}<span class="grow"><b>${esc(said)}</b><small>${esc(tap)}</small></span>`;
+  card.setAttribute("aria-pressed", String(S.revealed));
 }
 
 function renderList() {
@@ -1418,10 +1465,13 @@ function renderList() {
   const noData = S.status && !S.status.sites.total;
   $("listTitle").textContent = n ? `${fmtN(n)} place${n === 1 ? "" : "s"} in view` : "No places in view";
   const order = { evidence: "Strongest evidence first", newest: "Most recently added first" }[S.sort];
+  const hidden = S.hidden && S.hidden.n;
   $("listSub").textContent = n ? (order || (S.listNear === "you" ? "Nearest to you first" : "Nearest to the middle of the map first"))
-    : noData ? "The UK database is still being built" : "Zoom out, move the map or loosen the filters";
+      + (hidden ? ` · ${fmtN(hidden)} hidden by your filters` : "")
+    : hidden ? hiddenSaid() : noData ? "The UK database is still being built" : "Zoom out, move the map or loosen the filters";
   $("applyFilters").textContent = n ? `Show ${fmtN(n)} place${n === 1 ? "" : "s"}` : "No places match here";
   renderLocCard();
+  renderHiddenCard();
   $("list").innerHTML = d.sites.map(s => `
     <li><button type="button" class="item ${esc(s.strength)}" data-key="${esc(s.key)}">
       ${badge(s.category)}
@@ -2212,8 +2262,10 @@ function renderStatus(st) {
 
   const last = Object.values(st.sources).map(s => s.last_update).filter(Boolean).sort().pop();
   const errors = Object.values(st.sources).filter(s => s.error);
+  const partial = Object.values(st.sources).some(s => s.shortfall);
   $("dataSummary").innerHTML = st.sites.total
-    ? `${fmtN(st.sites.total)} places across the UK · updated ${ago(last)}${errors.length ? ' · <span class="err">update problem</span>' : ""}`
+    ? `${fmtN(st.sites.total)} places across the UK · updated ${ago(last)}${errors.length ? ' · <span class="err">update problem</span>'
+      : partial ? ' · <span class="err">some sources incomplete</span>' : ""}`
     : "No data yet";
 
   const controls = (key, s) => BOOT.read_only ? ""
@@ -2229,6 +2281,7 @@ function renderStatus(st) {
       ${key === "wikidata" && s.tiles && Object.keys(s.tiles).length ? `<p class="note">Areas: ${fmtN((s.tiles.done || 0) + (s.tiles.failed || 0))} done${s.tiles.pending ? `, ${fmtN(s.tiles.pending)} to go` : ""}${s.tiles.failed ? `, ${fmtN(s.tiles.failed)} failed` : ""}</p>` : ""}
       <p class="note">${fmtN(st.items[key])} items</p>
       ${s.error ? `<p class="err">${esc(s.error)}</p>` : ""}
+      ${s.shortfall ? `<p class="err">Last update incomplete: ${esc(s.shortfall)}</p>` : ""}
     </div>`).join("");
   if (document.activeElement !== $("updateDays")) $("updateDays").value = st.update_days;
   $("autoUpdate").checked = st.auto_update;
@@ -2329,6 +2382,7 @@ function initFilters() {
   renderDateFilter();
   renderSourceSummary();
   const changed = () => {
+    S.revealed = false;           // choosing filters means wanting them
     $("weakBlock").hidden = $("best").checked;
     $("vacancyBlock").hidden = !$("best").checked;
     renderDateFilter();
@@ -2432,6 +2486,7 @@ function initControls() {
     $("newMode").value = $("newMode").value === "visit" ? "" : "visit";
     $("newMode").dispatchEvent(new Event("change"));
   });
+  $("hiddenCard").addEventListener("click", () => reveal(!S.revealed));
   $("locBtn").addEventListener("click", onLocateButton);
   $("layersBtn").addEventListener("click", () => showLayers($("layersPanel").hidden));
   $("lidarBtn").addEventListener("click", toggleLidar);
@@ -3209,6 +3264,10 @@ async function findTown(q) {
     const [w, s, ea, n] = hit.bbox;
     if (n - s > 0.001) S.map.fitBounds([[s, w], [n, ea]], { ...mapPadding(), maxZoom: 15 });
     else centerOn([hit.lat, hit.lng], 15);
+    S.searched = { lat: hit.lat, lng: hit.lng };
+    S.hidden = null;
+    S.revealed = false;
+    scheduleFetch();          // the map may not have moved: the same search again
   } catch (err) {
     toast(navigator.onLine ? err.message
       : "No signal, and that search wasn't made here before. Places you've already seen still show as you type.");

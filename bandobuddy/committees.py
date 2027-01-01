@@ -58,6 +58,7 @@ READER = 2                       # raised when the phrases or the way reports ar
 FIRST_SINCE = date(2016, 1, 1)   # a first look goes back ten years; older papers are mostly overtaken
 OVERLAP_DAYS = 35                # later looks go back a few weeks before the last, for papers published late
 MAX_PAGES = 40                   # ten results a page
+UNPLACED_DAYS = 60               # how long to go on looking for a report's address, when it couldn't be found at first
 MAX_REPORT_BYTES = 15 << 20      # a report is a few hundred kilobytes; whole agenda packs (with plans) aren't read
 _POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?) ?(\d[A-Z]{2})\b")
 
@@ -262,11 +263,12 @@ def locate(session: requests.Session, site: str, council: str) -> tuple[float, f
 
 class Memory:
     """Which papers have been read, when each council was last asked and what its planning committees are,
-    kept in the data folder so a paper is read once, ever."""
+    kept in the data folder so a paper is read once, ever. Also what a run couldn't get: the councils that
+    turned it away, and what reports said of sites whose address couldn't be found (to look for again)."""
 
     def __init__(self, path: Path | None):
         self.path = path
-        self.data = {"read": {}, "asked": {}, "committees": {}}
+        self.data = {"read": {}, "asked": {}, "committees": {}, "refused": {}, "unplaced": {}}
         self.lock = threading.Lock()      # several councils are asked at once
         if path and path.exists():
             try:
@@ -302,6 +304,37 @@ class Memory:
         with self.lock:
             self.data["committees"][base] = {"ids": ids, "at": today.isoformat()}
 
+    def mark_refused(self, base: str, why: str) -> None:
+        with self.lock:
+            self.data["refused"][base] = why
+
+    def mark_answered(self, base: str) -> None:
+        with self.lock:
+            self.data["refused"].pop(base, None)
+
+    def refused(self, sites) -> list[str]:
+        """Which of these councils turned the last run away, or didn't answer it."""
+        return [council for council, base in sites if base in self.data["refused"]]
+
+    def keep_unplaced(self, statement: dict) -> None:
+        """What a report said of a site whose address couldn't be found. The report's been read, so without this
+        it would never be looked at again, though it may only have been the address search that was down."""
+        with self.lock:     # one page of a report can say it of two applications
+            self.data["unplaced"][f"{statement['url']} {statement['ref']}"] = \
+                {"since": date.today().isoformat(), "said": statement}
+
+    def unplaced(self, council: str) -> dict[str, dict]:
+        with self.lock:
+            return {key: kept["said"] for key, kept in self.data["unplaced"].items()
+                    if kept["said"]["council"] == council}
+
+    def looked_again(self, key: str, placed: bool, today: date) -> None:
+        """Done with once it's found, or once it's clear nobody knows the address."""
+        with self.lock:
+            since = date.fromisoformat(self.data["unplaced"][key]["since"])
+            if placed or since < today - timedelta(days=UNPLACED_DAYS):
+                del self.data["unplaced"][key]
+
     def save(self) -> None:
         if not self.path:
             return
@@ -310,6 +343,15 @@ class Memory:
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(text, encoding="utf-8")
             tmp.replace(self.path)
+
+
+def shortfall(path: Path, sites) -> str | None:
+    """What the last run couldn't get, for the Data panel: the councils that turned it away, or didn't answer."""
+    missed = len(Memory(path).refused(sites))
+    if not missed:
+        return None
+    return (f"{missed} of {len(sites)} councils turned the search away or didn't answer, "
+            f"so {'its' if missed == 1 else 'their'} new reports are missing")
 
 
 def crawl(session: requests.Session, sites, progress: Progress, cancel=None, memory: Memory | None = None,
@@ -362,6 +404,12 @@ def _ask_council(session: requests.Session, council: str, base: str, memory: Mem
                  gap_s: float, today: date) -> Iterator[dict]:
     """One council: its planning papers since it was last asked, each read once."""
     headers = {"User-Agent": USER_AGENT}
+    for key, said in memory.unplaced(council).items():    # first, sites whose address couldn't be found before
+        _stop(halt)
+        point = locate(session, said["site"], council)
+        if point:
+            yield {**said, "lat": point[0], "lng": point[1]}
+        memory.looked_again(key, bool(point), today)
     last = memory.asked(base)
     since = max(FIRST_SINCE, last - timedelta(days=OVERLAP_DAYS)) if last else FIRST_SINCE
     until = today + timedelta(days=120)      # agendas go up a week or two before the meeting
@@ -392,12 +440,16 @@ def _ask_council(session: requests.Session, council: str, base: str, memory: Mem
             if memory.read(hit["url"]) or not is_planning(hit["committee"]):
                 continue
             _stop(halt)
-            yield from _read_report(session, council, hit, headers)
+            yield from _read_report(session, council, hit, headers, memory)
             memory.mark_read(hit["url"])
             _pause(gap_s, halt)
         memory.mark_asked(base, today)
-    except requests.RequestException:
-        pass        # one council's site being down doesn't stop the rest; it's asked again next time
+        memory.mark_answered(base)
+    except requests.RequestException as exc:
+        # One council's site being down doesn't stop the rest; it's asked again next time. But it's noted: when most
+        # of them started turning every search away, the runs went on finding nothing and saying all was well.
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        memory.mark_refused(base, f"HTTP {status}" if status else type(exc).__name__)
 
 
 def _pause(seconds: float, cancel: threading.Event | None) -> None:
@@ -405,7 +457,8 @@ def _pause(seconds: float, cancel: threading.Event | None) -> None:
         raise Cancelled()
 
 
-def _read_report(session: requests.Session, council: str, hit: dict, headers: dict) -> Iterator[dict]:
+def _read_report(session: requests.Session, council: str, hit: dict, headers: dict,
+                 memory: Memory) -> Iterator[dict]:
     r = session.get(hit["url"], headers=headers, timeout=TIMEOUT, stream=True)
     if r.status_code != 200 or "pdf" not in r.headers.get("Content-Type", "").lower():
         return
@@ -424,12 +477,14 @@ def _read_report(session: requests.Session, council: str, hit: dict, headers: di
         if ref in seen or not (s["site"] or s["grid"]):
             continue
         seen.add(ref)
+        said = {**s, "ref": ref, "council": council, "committee": hit["committee"], "meeting": hit["meeting"],
+                "url": f"{hit['url']}#page={s['page']}"}
         # The report's own grid reference where it gives one (to the metre), else the address.
         point = bng_to_wgs84(*s["grid"]) if s["grid"] else locate(session, s["site"], council)
-        if not point:
-            continue
-        yield {**s, "ref": ref, "council": council, "committee": hit["committee"], "meeting": hit["meeting"],
-               "url": f"{hit['url']}#page={s['page']}", "lat": point[0], "lng": point[1]}
+        if point:
+            yield {**said, "lat": point[0], "lng": point[1]}
+        else:
+            memory.keep_unplaced(said)
 
 
 # Councils whose committee papers are on ModernGov and whose search answers: (name, address). Found in

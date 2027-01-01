@@ -186,6 +186,8 @@ class Updater:
             last = self.store.last_finished(src)
             st["label"] = SOURCE_LABELS[src]
             st["last_update"] = last["finished_at"] if last else None
+            # What the last update couldn't get, though it ran to the end ("some areas could not be fetched").
+            st["shortfall"] = last["note"] if last else None
             st["next_due"] = ((datetime.fromisoformat(last["finished_at"]) + timedelta(days=days)).isoformat(timespec="seconds")
                               if last else None)
             if src == "wikidata":
@@ -262,8 +264,11 @@ class Updater:
         if not self.store.get_setting(f"baseline_{source}"):
             # Everything from the first build is the starting point, not "new".
             self.store.set_setting(f"baseline_{source}", crawl["started_at"])
+        missed = dataset.shortfall(self.data_dir) if dataset and dataset.shortfall else None
+        if missed:
+            self.log(f"{SOURCE_LABELS[source]}: {missed}")
         self.store.set_crawl_status(crawl["id"], "done" if complete else "failed",
-                                    None if complete else "some areas could not be fetched")
+                                    missed if complete else "some areas could not be fetched")
 
     # -- OpenStreetMap ------------------------------------------------------------------------------
     def _run_osm(self) -> None:

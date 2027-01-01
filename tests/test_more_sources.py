@@ -433,6 +433,50 @@ class PlanItTests(unittest.TestCase):
         self.assertEqual(house["ref"], "conversions/TestValley|golden hill belbins")
         self.assertEqual(house["dates"], [("applied for", "2025-03-13"), ("decided", None)])
 
+    def test_a_house_never_converted_is_looked_up_again(self):
+        # Golden Hill once more: in October 2026, an application to knock it down and build 57 homes.
+        gh = "Golden Hill Belbins Romsey Hampshire SO51 0PE"
+        tv = lambda ref, said, **kw: self.record(ref, said, **{"name": f"TestValley/{ref}", "address": gh, **kw})   # noqa
+        apps = [tv("18/02547/FULLS", "Conversion of existing house and garage into ten dwellings",
+                   app_state="Conditions", start_date="2018-09-27", decided_date="2019-01-11"),
+                tv("22/00362/FULLS", "Conversion of existing house and garage into 10 flats", app_state="Conditions",
+                   start_date="2022-02-10", decided_date="2023-08-21"),
+                tv("25/00599/FULLS", "Conversion of house into 8 flats", start_date="2025-03-13")]
+        homes = tv("26/02366/OUTS", "Outline - Demolition of dwelling and erection of 57 dwellings (all matters reserved "
+                                    "except for access)", start_date="2026-10-23")
+        nearby = [homes, apps[2], tv("26/02400/TREES", "Fell one oak", start_date="2026-11-01"),
+                  tv("26/02401/FULLS", "Demolition of existing bungalow", address="Silver Hill Belbins Romsey",
+                     start_date="2026-11-02")]
+        answers = [Resp(200, {"records": apps, "total": 3}), Resp(200, {"records": nearby, "total": 4})]
+        service = Service(lambda url, params: answers.pop(0))
+        tmp, waits = Path(tempfile.mkdtemp()), []
+        fetch = opendata.PlanIt(windows=(), stalled="", caravans="")
+        quick = mock.patch.object(opendata.PlanIt, "_wait", lambda self, cancel, s: waits.append(s))
+        with quick:
+            before, after = list(fetch(service, nothing, data_dir=tmp))
+        around = service.calls[1][1]
+        self.assertEqual((around["lat"], around["lng"], around["start_date"]), (51.07, -1.8, "2025-03-13"))
+        self.assertEqual(waits, [61])                               # a minute between requests, as ever
+        self.assertEqual(opendata._planit(before)["weight"], 16)
+        house = opendata._planit(after)
+        self.assertEqual((house["ref"], house["weight"]), ("conversions/TestValley|golden hill belbins", 20))
+        self.assertIn('so neither was carried out (latest: "Conversion of house into 8 flats"); then, in 2026, another '
+                      'application here (26/02366/OUTS, undecided): "Outline - Demolition of dwelling and erection of 57 '
+                      'dwellings', house["evidence"])
+        self.assertEqual(house["url"], "https://council/26/02366/OUTS")
+        self.assertIn(("applied again", "2026-10-23"), house["dates"])
+        # Next week: remembered, and not asked about again for six months.
+        again = list(opendata.PlanIt(windows=(), stalled="", caravans="")(service, nothing, data_dir=tmp))
+        self.assertEqual((len(service.calls), [opendata._planit(r)["weight"] for r in again]), (2, [20]))
+        # Once it's decided, that's what state the place is in.
+        recent = (date.today() - timedelta(days=30)).isoformat()
+        approved = opendata._planit({**before, "later": [{**homes, "app_state": "Permitted", "decided_date": recent}]})
+        self.assertIn(f"(26/02366/OUTS, demolition approved on {recent})", approved["evidence"])
+        self.assertEqual(_condition_from(approved["evidence"]), "Demolition approved")
+        # Back to flats after that: the demolition's no longer the latest word.
+        older = opendata._planit({**before, "later": [{**homes, "start_date": "2024-05-01"}]})
+        self.assertEqual(older["weight"], 16)
+
     def test_conversions_asked_for_once_in_full_then_only_whats_new(self):
         conv = lambda n, **kw: self.record(n, "Conversion of existing house into ten flats",   # noqa: E731
                                            address="The Grange, Lea Road, Town", **kw)
@@ -445,7 +489,7 @@ class PlanItTests(unittest.TestCase):
         service = Service(lambda url, params: answers.pop(0))
         tmp = Path(tempfile.mkdtemp())
         waits = []
-        fetch = opendata.PlanIt(batch=2, slice_max=3, windows=("recent",), stalled="", caravans="")
+        fetch = opendata.PlanIt(batch=2, slice_max=3, windows=("recent",), stalled="", caravans="", follow_ups=0)
         with mock.patch.object(opendata.PlanIt, "_wait", lambda self, cancel, s: waits.append(s)):
             rows = list(fetch(service, nothing, data_dir=tmp))
             self.assertEqual(waits, [61] * 4)                       # a minute between requests, as ever

@@ -457,6 +457,11 @@ class PlanIt:
         due: dict[str, tuple[str, dict]] = {}        # houses to look up again, and when they last were
         asked = False
         paced = {"asked": False}                       # shared with the conversions, below
+
+        def due_again(key: str, row: dict) -> None:
+            checked = memory["checked"].get(key) or ""
+            if checked < (today - timedelta(days=self.recheck_days)).isoformat():
+                due[key] = (checked, row)
         asks = [(self.search, window, {"recent": "new applications", "decided": "decisions"}[window])
                 for window in self.windows]
         asks += [(search, None, what) for search, what in ((self.stalled, "unfinished and unlivable buildings"),
@@ -483,9 +488,7 @@ class PlanIt:
                     if memory["later"].get(key):
                         row["later"] = memory["later"][key]
                     if key and _worth_a_second_look(row, today):
-                        checked = memory["checked"].get(key) or ""
-                        if checked < (today - timedelta(days=self.recheck_days)).isoformat():
-                            due[key] = (checked, row)
+                        due_again(key, row)
                     yield row
                 done += len(records)
                 progress(f"{what}, a minute between pages", done, total if isinstance(total, int) else None)
@@ -495,7 +498,14 @@ class PlanIt:
         # Then houses approved for conversion into flats and applied for again since.
         if self.conversions:
             paced["asked"] = asked
-            yield from self._conversions(session, progress, cancel, data_dir, paced)
+            for row in self._conversions(session, progress, cancel, data_dir, paced):
+                # ...each looked up again too: Golden Hill's next application was to knock it down and build 57
+                # homes, which says nothing of flats, or of a building standing empty, for the searches to find.
+                key = f"conversions/{row['house']}"
+                if memory["later"].get(key):
+                    row["later"] = memory["later"][key]
+                due_again(key, row)
+                yield row
             asked = paced["asked"]
         # Then the houses that should have been sorted out by now: those never looked up first, then the longest
         # since, and the newest applications before the oldest.
@@ -710,6 +720,7 @@ class Dataset:
     every_days: int | None = None  # how often it's worth asking, if not the usual: a record that never changes
     opt_in: bool = False          # off unless BANDOBUDDY_<KEY>=1, or run by hand with `update --source`
     remembers: bool = False       # keeps notes in the data folder between runs (which reports it has read)
+    shortfall: Callable[[Path], "str | None"] | None = None   # what a finished run couldn't get, from those notes
 
     def enabled(self) -> bool:
         if not self.opt_in:
@@ -823,7 +834,7 @@ def _coflein(row: dict) -> dict | None:
         "kind": kind,
         "evidence": f"Coflein records {_a(what)} here",
         "weight": weight,
-        "url": row.get("url"),
+        "url": row.get("url_en"),
         "dates": [("record updated", _dated(row.get("lastupdate")))],
     }
 
@@ -1107,6 +1118,7 @@ def _converted_again(apps) -> Records:
             last = group[-1]
             yield {"conversions": group, "lapsed": lapsed, "house": key, "name": last["name"],
                    "address": last.get("address"), "url": last.get("url") or last.get("link"),
+                   "start_date": last.get("start_date"),       # anything since is what it's looked up again for
                    "lat": float(last["location_y"]), "lng": float(last["location_x"])}
 
 
@@ -1122,16 +1134,50 @@ def _conversion(row: dict) -> dict:
     name = ", ".join([p for p in parts if p][:2])
     if len(name) > 60:
         name = name[:60].rsplit(" ", 1)[0]
+    weight, url, since = 16 if len(lapsed) > 1 else 12, row.get("url"), ""
+    dates = [("applied for", (last.get("start_date") or "")[:10] or None),
+             ("decided", (last.get("decided_date") or "")[:10] or None)]
+    # Since then, in again to be knocked down, replaced or done up. (One made before the latest conversion isn't news:
+    # they've gone back to flats.)
+    later = [r for r in row.get("later") or () if (r.get("start_date") or "") > (last.get("start_date") or "")
+             and _gave_up_on(r, last.get("start_date"))]
+    if later:
+        again = _latest_of(later)
+        weight, url, outcome = again["weight"], again["url"] or url, again["outcome"]
+        if outcome.startswith("approved") and again["demolition"]:
+            outcome = f"demolition {outcome}"             # said so, it's shown as the place's condition
+        since = f"; then, in {again['applied'][:4]}, another application here ({again['ref']}, {outcome}): " \
+                f"\"{again['said']}\"{again['gone']}"
+        dates += again["dates"]
     return {
         "ref": f"conversions/{row['house']}",
         "name": name,
         "kind": "house",
-        "weight": 16 if len(lapsed) > 1 else 12,
-        "evidence": f"{said} (latest: \"{_excerpt(_said(last), None, 120)}\")",
-        "url": row.get("url"),
-        "dates": [("applied for", (last.get("start_date") or "")[:10] or None),
-                  ("decided", (last.get("decided_date") or "")[:10] or None)],
+        "weight": weight,
+        "evidence": f"{said} (latest: \"{_excerpt(_said(last), None, 120)}\"){since}",
+        "url": url,
+        "dates": dates,
     }
+
+
+def _latest_of(later: list[dict]) -> dict:
+    """The latest of the applications that say the work never got done: what it asked for, how it was decided, and
+    what that makes the house worth as a lead."""
+    last = max(later, key=lambda r: r.get("start_date") or "")
+    applied, on = (last.get("start_date") or "")[:10], (last.get("decided_date") or "")[:10]
+    outcome = _PLANIT_DECIDED.get(last.get("app_state") or "", "") or "undecided"
+    weight, gone = 20, ""
+    try:      # knocking it down approved long enough ago to have lapsed, if it wasn't done: it may be gone
+        if outcome == "approved" and _REPLACED.search(_said(last)) \
+                and date.fromisoformat(on) < date.today() - timedelta(days=3 * 365):
+            weight, gone = 12, ", and it may since have gone"
+    except ValueError:
+        pass
+    return {"ref": str(last.get("name") or "").split("/", 1)[-1], "applied": applied, "url": last.get("url"),
+            "outcome": outcome + (f" on {on}" if on and outcome != "undecided" else ""),
+            "said": _excerpt(_said(last), None, 120), "weight": weight, "gone": gone,
+            "demolition": bool(re.search(r"demoli", _said(last), re.I)),
+            "dates": [("applied again", applied or None), ("decided again", on or None)]}
 
 
 def _planit(row: dict) -> dict | None:
@@ -1202,23 +1248,12 @@ def _planit(row: dict) -> dict | None:
     later = [r for r in row.get("later") or () if _gave_up_on(r, row.get("start_date"))] \
         if focus and not demolition and not _FOLLOW_UP.search(said) else None
     if later:
-        last = max(later, key=lambda r: r.get("start_date") or "")
-        then = _PLANIT_DECIDED.get(last.get("app_state") or "", "") or "undecided"
-        then_on = (last.get("decided_date") or "")[:10]
-        applied = (last.get("start_date") or "")[:10]
-        ref = str(last.get("name") or "").split("/", 1)[-1]
+        again = _latest_of(later)
         state = state.replace(", so the work may well be done", "")
-        weight, gone = 20, ""
-        try:      # knocking it down approved long enough ago to have lapsed, if it wasn't done: it may be gone
-            if then == "approved" and _REPLACED.search(_said(last)) \
-                    and date.fromisoformat(then_on) < date.today() - timedelta(days=3 * 365):
-                weight, gone = 12, ", and it may since have gone"
-        except ValueError:
-            pass
-        since = (f"; then, in {applied[:4]}, another application here ({ref}, "
-                 f"{then}{f' on {then_on}' if then_on and then != 'undecided' else ''}): "
-                 f"\"{_excerpt(_said(last), None, 120)}\", so it seems the work was never finished{gone}")
-        dates += [("applied again", applied or None), ("decided again", then_on or None)]
+        weight = again["weight"]
+        since = (f"; then, in {again['applied'][:4]}, another application here ({again['ref']}, {again['outcome']}): "
+                 f"\"{again['said']}\", so it seems the work was never finished{again['gone']}")
+        dates += again["dates"]
     # An address for a name: without its postcode, and not the whole of a long one with no commas.
     parts = [_POSTCODE.sub("", p).strip(" ,") for p in (row.get("address") or "").split(",")]
     name = ", ".join([p for p in parts if p][:2])
@@ -1244,10 +1279,14 @@ class CommitteeReports:
 
     sites: tuple = committees.MODERNGOV_SITES
     gap_s: float = 1.0
+    notes: str = "committee_reports.json"
+
+    def shortfall(self, data_dir: Path) -> str | None:
+        return committees.shortfall(Path(data_dir) / self.notes, self.sites)
 
     def __call__(self, session: requests.Session, progress: Progress, cancel=None,
                  data_dir: Path | None = None) -> Records:
-        memory = committees.Memory(Path(data_dir) / "committee_reports.json" if data_dir else None)
+        memory = committees.Memory(Path(data_dir) / self.notes if data_dir else None)
         yield from committees.crawl(session, self.sites, progress, cancel, memory, self.gap_s)
 
 
@@ -1663,7 +1702,8 @@ DATASETS = {
             home="https://coflein.gov.uk/",
             fetch=WFS("https://datamap.gov.wales/geoserver/wfs",
                       "geonode:rcahmw_nmrw_terrestrialsites_rcahmw_bng",
-                      fields="nprn,name,site_type,lat,long,url,lastupdate"),
+                      fields="nprn,name,site_type,latitude,longitude,url_en,lastupdate",
+                      lat_field="latitude", lng_field="longitude"),
             judge=_coflein,
         ),
         Dataset(
@@ -1707,6 +1747,7 @@ DATASETS = {
             incremental=True,
             opt_in=True,
             remembers=True,
+            shortfall=CommitteeReports().shortfall,
         ),
         Dataset(
             key="disclaimers",
