@@ -66,7 +66,9 @@ class Disclaimers:
             if notice.get("lat") is not None:
                 yield notice
         _save(path, memory)
-        # Then everything that matches, newest first, a page at a time...
+        # Then everything that matches, newest first, a page at a time, as far back as what's been read before (once
+        # everything has)...
+        read = lambda nid: "text" in (memory["notices"].get(nid) or {})    # noqa: E731
         listed, page, total = [], 1, None
         while True:
             data = self._get(session, SEARCH_URL, cancel, headers={"Accept": "application/json"},
@@ -79,11 +81,13 @@ class Disclaimers:
             progress("listing the Gazette's disclaimers, ten seconds between pages", len(listed), total)
             if len(entries) < self.page_size or (total is not None and len(listed) >= total):
                 break
+            if memory.get("complete") and all(read(nid) for nid, _ in listed[-len(entries):]):
+                break
             page += 1
         # ...and those not read yet, up to a run's worth.
         # (One kept without its words, by an early version, is read again.)
-        unread = [(nid, published) for nid, published in listed
-                  if not (memory["notices"].get(nid) or {}).get("text")][:self.per_run]
+        waiting = [(nid, published) for nid, published in listed if not read(nid)]
+        unread = waiting[:self.per_run]
         for n, (nid, published) in enumerate(unread, 1):
             resp = self._get(session, NOTICE_URL.format(nid), cancel)
             kept = {"id": nid, "published": published, "url": NOTICE_URL.format(nid), "text": notice_text(resp.text)}
@@ -93,6 +97,8 @@ class Disclaimers:
             progress("reading the disclaimers, ten seconds apart", n, len(unread))
             if notice.get("lat") is not None:
                 yield notice
+        memory["complete"] = len(unread) == len(waiting)
+        _save(path, memory)
 
     def _notice(self, session: requests.Session, kept: dict, places: dict) -> dict:
         """A notice's fields, from its words, and where it is."""

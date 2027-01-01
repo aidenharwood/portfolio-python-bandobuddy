@@ -24,7 +24,8 @@ from .vacancy import conflict, vacancy_reason
 TWIN_M = 40      # OSM elements this close (and not differently named) are one site
 MATCH_M = 80     # Wikidata items this close and similarly named, or within SAME_SPOT_M, join a site
 SAME_SPOT_M = 25
-LOOSE_M = 60     # a weak lead this close to a site is the same place, whatever each calls it
+LOOSE_M = 60     # a weak lead this close to a site is the same place, whatever each calls it. So is a photo: its
+                 # caption ("Derelict farmhouse") isn't a name to tell places apart by
 COMPLEX_M = 120  # parts of one quarry or colliery that a register recorded separately
 ATTRACTION_SPOT_M = 15    # a museum mapped as a single point speaks for its own building...
 ATTRACTION_POINT_M = 40   # ...or a neighbour this close that shares its name; on a high street, 40 m is five shops
@@ -66,6 +67,8 @@ def _members(site: dict) -> list[dict]:
 
 
 def _names(item: dict) -> list[str]:
+    if item.get("source") == "geograph":      # a photo's caption, not what the place is called
+        return []
     return [n for n in [item.get("name"), *(item.get("aliases") or [])] if n and not n.startswith("Unnamed ")]
 
 
@@ -95,7 +98,7 @@ def _best_match(item: dict, candidates: list[dict]) -> dict | None:
                 or ("underground quarry" in theirs and not _WORKINGS.search(item.get("kind") or "")):
             continue
         # A brownfield plot or heritage listing sitting on a ruin is that ruin, not a second place.
-        loose = d <= LOOSE_M and min(item["weight"], _strongest(c)) < WEAK_BELOW
+        loose = d <= LOOSE_M and (min(item["weight"], _strongest(c)) < WEAK_BELOW or item.get("source") == "geograph")
         if d <= SAME_SPOT_M or sim >= 0.6 or loose:
             s = sim + (1 - d / MATCH_M)
             if s > best_score:
@@ -402,7 +405,7 @@ def _aliases(site: dict) -> list[str]:
         # register are parts of a complex, and brownfield entries are plots with addresses, not names), or
         # when the record says outright that it's this place ("Bethel Quarry", also known as Gripwood Quarry).
         says_so = any((alias or "").lower() == shown for alias in m.get("aliases") or [])
-        sole = per_source[m["source"]] == 1 and m["source"] != "brownfield"
+        sole = per_source[m["source"]] == 1 and m["source"] not in ("brownfield", "geograph")
         own = [m["name"]] if not m.get("entrance") and (sole or says_so) else []
         for name in own + list(m.get("aliases") or []):
             low = (name or "").lower()
@@ -495,7 +498,8 @@ def build_sites(store: Store) -> int:
         grid.add(site)
 
     # Open registers: join the site already at this spot, or stand alone like a Wikidata item.
-    for row in store.active_od():
+    # Photos last: they're evidence about a place the others know and can name, before they're a place themselves.
+    for row in sorted(store.active_od(), key=lambda r: r["dataset"] == "geograph"):
         # A register says what it recorded in its evidence ("Coflein records a mine shaft here"); its names
         # don't count ("Meadow Shaft Lead Mine: Rock-Crusher House" is a building). Your own imports say it
         # in their type, or failing that their name ("Gripwood Quarry Main Entrance").
@@ -530,58 +534,66 @@ def build_sites(store: Store) -> int:
         grid.add(site)
 
     sites = _join_entrances(sites)
+    grid.cells.clear()          # done with, and it holds on to every place
+    osm_items.clear()
 
     # What visitors have said: how hard to get in, whether they could, and tags.
     read_at = now_iso()
     reported = {key: visitor_reports.summarize(rows) for key, rows in store.all_reports().items()}
-    out = []
-    for site in sites:
-        site["name"] = _agreed_name(site)
-        site["in_use"] = attractions.covering(site["lat"], site["lng"], site["name"])
-        site["gone"] = demolished.covering(site["lat"], site["lng"], site["name"])
-        members = site["osm"] + site["wikidata"] + site["open"]
-        site["conflict"] = conflict(site)
-        score, reasons = score_site(site)
-        direct = vacancy_reason(site)
-        if direct and direct not in reasons:
-            reasons.append(direct)
-        first_seen = min(m["first_seen"] for m in members)
-        # "New" only once a source's first full crawl is done, and only if every part of the site is new.
-        is_new = all(baseline(m["source"]) and m["first_seen"] > baseline(m["source"]) for m in members)
-        best = max(members, key=lambda m: m["weight"])
-        report = reported.get(site["key"])
-        said = [{"source": "reports", "reported": report["latest"], "reported_as": "visitor report"}] \
-            if report and report.get("latest") else []
-        latest = last_reported(members + said)
-        order = {"osm": 0, "wikidata": 1}
-        sources = "+".join(sorted({m["source"] for m in members}, key=lambda s: (order.get(s, 2), s)))
-        out.append({
-            "key": site["key"],
-            "name": shown_name(site["name"]),
-            "lat": site["lat"],
-            "lng": site["lng"],
-            "score": score,
-            "vacancy": int(bool(direct)),
-            "strength": strength_for(score),
-            "category": category_for(site),
-            "condition": condition_for(site),
-            # Worked underground, whatever its strongest source calls it: not just a quarry, galleries to walk.
-            "kind": next((m["kind"] for m in members if m["kind"] == "underground quarry"), best["kind"]),
-            "sources": sources,
-            "reasons": reasons,
-            "detail": {"osm": site["osm"], "wikidata": site["wikidata"], "open": site["open"],
-                       "last_reported": latest},
-            "reported": (latest or {}).get("on"), "reported_as": (latest or {}).get("as"),
-            "reported_by": (latest or {}).get("source"),
-            "report": report,
-            "dates": site_dates(members, report),
-            "first_seen": first_seen,
-            "added": first_seen if is_new else None,
-            "aliases": _aliases(site),
-            "entrances": _entrances(site),
-        })
-    store.replace_sites(out)
+
+    def finished():
+        # Each place let go of once it's written: the raw items and the map at once are more than a small server has.
+        sites.reverse()
+        while sites:
+            site = sites.pop()
+            site["name"] = _agreed_name(site)
+            site["in_use"] = attractions.covering(site["lat"], site["lng"], site["name"])
+            site["gone"] = demolished.covering(site["lat"], site["lng"], site["name"])
+            members = site["osm"] + site["wikidata"] + site["open"]
+            site["conflict"] = conflict(site)
+            score, reasons = score_site(site)
+            direct = vacancy_reason(site)
+            if direct and direct not in reasons:
+                reasons.append(direct)
+            first_seen = min(m["first_seen"] for m in members)
+            # "New" only once a source's first full crawl is done, and only if every part of the site is new.
+            is_new = all(baseline(m["source"]) and m["first_seen"] > baseline(m["source"]) for m in members)
+            best = max(members, key=lambda m: m["weight"])
+            report = reported.get(site["key"])
+            said = [{"source": "reports", "reported": report["latest"], "reported_as": "visitor report"}] \
+                if report and report.get("latest") else []
+            latest = last_reported(members + said)
+            order = {"osm": 0, "wikidata": 1}
+            sources = "+".join(sorted({m["source"] for m in members}, key=lambda s: (order.get(s, 2), s)))
+            yield {
+                "key": site["key"],
+                "name": shown_name(site["name"]),
+                "lat": site["lat"],
+                "lng": site["lng"],
+                "score": score,
+                "vacancy": int(bool(direct)),
+                "strength": strength_for(score),
+                "category": category_for(site),
+                "condition": condition_for(site),
+                # Worked underground, whatever its strongest source calls it: not just a quarry, galleries to walk.
+                "kind": next((m["kind"] for m in members if m["kind"] == "underground quarry"), best["kind"]),
+                "sources": sources,
+                "reasons": reasons,
+                "detail": {"osm": site["osm"], "wikidata": site["wikidata"], "open": site["open"],
+                           "last_reported": latest},
+                "reported": (latest or {}).get("on"), "reported_as": (latest or {}).get("as"),
+                "reported_by": (latest or {}).get("source"),
+                "report": report,
+                "dates": site_dates(members, report),
+                "first_seen": first_seen,
+                "added": first_seen if is_new else None,
+                "aliases": _aliases(site),
+                "entrances": _entrances(site),
+            }
+
+    count = len(sites)
+    store.replace_sites(finished())
     # Reports made or taken back while this was being built and written: put them back on their places.
     for key in store.reports_touched_since(read_at):
         store.set_site_report(key, visitor_reports.summarize(store.reports_for(key)[0]))
-    return len(out)
+    return count

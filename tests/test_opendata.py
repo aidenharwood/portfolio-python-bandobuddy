@@ -154,7 +154,7 @@ class FetcherTests(unittest.TestCase):
         for days, due in ((30, []), (91, ["old_maps"])):
             when = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
             with up.store.connect() as db:
-                db.execute("UPDATE crawls SET finished_at = ?", (when,))
+                db.execute("UPDATE crawls SET started_at = ?, finished_at = ?", (when, when))
             self.assertEqual(up.due_sources(), due)
 
     def test_planning_data_in_one_file(self):

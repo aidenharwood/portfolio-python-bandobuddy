@@ -1,20 +1,22 @@
 """OpenStreetMap: find places mappers have tagged as abandoned, disused or ruined - plus old mines,
-bunkers, pillboxes, caves and dead railway tunnels - in a local .osm.pbf extract (see extract.py).
+bunkers, pillboxes, caves and dead railway tunnels - in a local .osm.pbf extract (see extract.py), and then
+in each day's changes to it.
 
 Reading a local file means no rate limits, full coverage, and free-text checks on every
 name/description/note, which public Overpass servers can't afford to do for a whole country.
 """
 from __future__ import annotations
 
-import gc
 import math
 import re
 import threading
 from array import array
 from bisect import bisect_left
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
+from .access import OVERPASS
+from .config import USER_AGENT
 from .geo import haversine_m
 
 # Lifecycle prefixes on things that are just lines on the ground (old trackbeds,
@@ -292,6 +294,67 @@ def _edited(obj) -> str | None:
         return None
 
 
+# The same test in pyosmium's own code, for reading a whole country: what's-it=this pairs, keys that are rare enough to
+# look at whatever they say, and the few with text in them.
+_PAIRS = ([(key, value) for key, values in _INTERESTING.items() for value in values]
+          + [("tourism", kind) for kind in ATTRACTIONS]
+          + [("usage", "tourism"), ("landuse", "construction"), ("building", "construction")])
+_RARE_KEYS = [f"{state}:{key}" for state in ("abandoned", "disused", *GONE_PREFIXES) for key in FEATURE_KEYS] \
+    + list(GONE_PREFIXES)
+_DEAD_TEXT = ("derelict", "abandoned", "disused", "boarded", "ruined", "unoccupied", "empty", "vacant", "mothballed")
+_HERITAGE_TEXT = ("english heritage", "national trust", "cadw", "historic ")
+
+
+def _might_say_so(tags) -> bool:
+    text = f"{tags.get('name', '')}\n{tags.get('description', '')}\n{tags.get('note', '')}".lower()
+    if any(word in text for word in _DEAD_TEXT):
+        return True
+    operator = tags.get("operator")
+    return operator is not None and any(who in operator.lower() for who in _HERITAGE_TEXT)
+
+
+def _candidates(path: str, cancel: threading.Event, report) -> Iterator:
+    """Every object in the extract that is_candidate() accepts, once. Three passes, each filtered in pyosmium's own
+    code before Python sees anything: trying is_candidate() on all 45 million tagged objects took 12 minutes."""
+    import osmium
+    from osmium.filter import KeyFilter, TagFilter
+
+    had: set[tuple[str, int]] = set()
+    for n, (wanted, check) in enumerate(((TagFilter(*_PAIRS), None), (KeyFilter(*_RARE_KEYS), None),
+                                         (KeyFilter(*_TEXT_KEYS, "operator"), _might_say_so)), 1):
+        seen = 0
+        for obj in osmium.FileProcessor(path).with_filter(wanted):
+            seen += 1
+            if seen % 10_000 == 1:
+                if cancel.is_set():
+                    raise Cancelled()
+                report(f"Reading OSM tags ({n} of 3)", seen, None)
+            if (check and not check(obj.tags)) or not is_candidate(obj.tags):
+                continue
+            key = (obj.type_str(), obj.id)
+            if key not in had:
+                had.add(key)
+                yield obj
+
+
+# pyosmium's id filter holds a bit for every id up to the highest, in blocks it makes as they're needed: for nodes
+# scattered over all 13 billion, 1.5 GB however few are asked for. That's what ran the server out of memory each time it
+# got to the outlines, for ten weeks. So a range of ids at a time: 250 MB, and half a minute a pass.
+ID_SPAN = 2_000_000_000
+
+
+def _by_id(path: str, entity, ids: array) -> Iterator:
+    """The objects with these ids (sorted)."""
+    import osmium
+    from osmium.filter import IdFilter
+
+    at = 0
+    while at < len(ids):
+        end = bisect_left(ids, (ids[at] // ID_SPAN + 1) * ID_SPAN, at)
+        yield from osmium.FileProcessor(path, entity).with_filter(IdFilter(ids[at:end]))
+        at = end
+
+
 def extract_candidates(
     pbf: Path,
     progress: Callable[[str, int, int | None], None] | None = None,
@@ -300,13 +363,12 @@ def extract_candidates(
 ) -> list[dict]:
     """Every OSM element in the extract that classify() accepts, as {osm_id, lat, lng, tags, edited}.
 
-    Three passes, so no giant node-location index is needed:
+    In stages, so no giant node-location index is needed:
       1. tagged objects: keep matching nodes (they carry coordinates), ways and relations
       2. member ways of matching relations: their node lists
       3. the nodes those ways use: their coordinates, to place each way/relation at its bbox centre
     """
     import osmium  # optional heavy dependency; only needed when building the database
-    from osmium.filter import EmptyTagFilter, IdFilter
 
     report = progress or (lambda stage, done, total: None)
     cancel = cancel or threading.Event()
@@ -315,15 +377,7 @@ def extract_candidates(
     nodes: list[dict] = []
     ways: dict[int, tuple[dict, array]] = {}     # node ids as 8-byte integers: a UK run holds millions
     rels: dict[int, tuple[dict, array]] = {}
-    seen = 0
-    for obj in osmium.FileProcessor(path).with_filter(EmptyTagFilter()):
-        seen += 1
-        if seen % 250_000 == 0:
-            if cancel.is_set():
-                raise Cancelled()
-            report("Reading OSM tags", seen, None)
-        if not is_candidate(obj.tags):
-            continue
+    for obj in _candidates(path, cancel, report):
         tags = {t.k: t.v for t in obj.tags}
         if classify(tags) is None and in_use_as(tags) is None and gone_as(tags) is None:
             continue
@@ -337,16 +391,14 @@ def extract_candidates(
             ways[obj.id] = (tags, array("q", (n.ref for n in obj.nodes)), edited)
         else:
             rels[obj.id] = (tags, array("q", (m.ref for m in obj.members if m.type == "w")), edited)
-    report("Reading OSM tags", seen, seen)
     if on_nodes and nodes:
-        on_nodes(nodes)  # points are ready now; outlines need two more passes
-    gc.collect()   # the map rebuild just done for those points: hand its memory back before the big passes
+        on_nodes(nodes)  # points are ready now; outlines need more passes
 
     member_ways: dict[int, array] = {}
     wanted_ways = {ref for _, members, _ in rels.values() for ref in members} - set(ways)
     if wanted_ways:
         report("Reading relation outlines", 0, len(wanted_ways))
-        for w in osmium.FileProcessor(path, osmium.osm.WAY).with_filter(IdFilter(wanted_ways)):
+        for w in _by_id(path, osmium.osm.WAY, array("q", sorted(wanted_ways))):
             member_ways[w.id] = array("q", (n.ref for n in w.nodes))
         if cancel.is_set():
             raise Cancelled()
@@ -361,7 +413,13 @@ def extract_candidates(
     placed = bytearray(len(ids))
     if ids:
         report("Placing outlines", 0, len(ids))
-        for n in osmium.FileProcessor(path, osmium.osm.NODE).with_filter(IdFilter(ids)):
+        found = 0
+        for n in _by_id(path, osmium.osm.NODE, ids):
+            found += 1
+            if found % 50_000 == 0:
+                if cancel.is_set():
+                    raise Cancelled()
+                report("Placing outlines", found, len(ids))
             if n.location.valid():
                 i = bisect_left(ids, n.id)
                 if i < len(ids) and ids[i] == n.id:
@@ -394,3 +452,58 @@ def extract_candidates(
                         "edited": edited})
     report("Placing outlines", len(ids), len(ids))
     return out
+
+
+# -- each day's changes --------------------------------------------------------------------------------------
+
+_TYPES = {"n": "node", "w": "way", "r": "relation"}
+
+
+def read_changes(data: bytes, kind: str = "osc.gz") -> Iterator[tuple[str, dict | None]]:
+    """What one change file says of each object in it, in order: its item, as extract_candidates() gives (but an outline
+    isn't placed: the file has only its corners' ids); or None, for one that's deleted or isn't a candidate (now)."""
+    import osmium
+
+    for obj in osmium.FileProcessor(osmium.io.FileBuffer(data, kind)):
+        osm_id = f"{_TYPES[obj.type_str()]}/{obj.id}"
+        if obj.deleted or not is_candidate(obj.tags):
+            yield osm_id, None
+            continue
+        tags = {t.k: t.v for t in obj.tags}
+        if classify(tags) is None and in_use_as(tags) is None and gone_as(tags) is None:
+            yield osm_id, None
+            continue
+        item = {"osm_id": osm_id, "tags": tags, "edited": _edited(obj)}
+        if obj.type_str() == "n":
+            if not obj.location.valid():
+                continue
+            item.update(lat=obj.location.lat, lng=obj.location.lon, extent_m=0)
+        yield osm_id, item
+
+
+OUTLINES_AT_ONCE = 400
+
+
+def place_outlines(items: list[dict], session, cancel: threading.Event | None = None) -> list[dict]:
+    """Where the outlines in a day's changes are (there are a few hundred), from Overpass: the middle of each one's box,
+    and how far it reaches. Any Overpass doesn't have has been deleted since."""
+    placed = []
+    for at in range(0, len(items), OUTLINES_AT_ONCE):
+        if at and (cancel or threading.Event()).wait(5):
+            raise Cancelled()
+        some = {i["osm_id"]: i for i in items[at:at + OUTLINES_AT_ONCE]}
+        ids = {kind: ",".join(k.split("/")[1] for k in some if k.startswith(kind)) for kind in ("way", "relation")}
+        wanted = "".join(f"{kind}(id:{which});" for kind, which in ids.items() if which)
+        resp = session.post(OVERPASS, data={"data": f"[out:json][timeout:60];({wanted});out ids bb;"},
+                            headers={"User-Agent": USER_AGENT}, timeout=90)
+        resp.raise_for_status()
+        answer = resp.json()
+        if answer.get("remark"):      # it gave up part-way (too busy, say): what's missing hasn't been deleted
+            raise RuntimeError(f"Overpass couldn't say where the changed outlines are: {answer['remark']}")
+        for el in answer.get("elements") or []:
+            box, item = el.get("bounds"), some.get(f"{el.get('type')}/{el.get('id')}")
+            if box and item:
+                s, w, n, e = box["minlat"], box["minlon"], box["maxlat"], box["maxlon"]
+                placed.append({**item, "lat": (s + n) / 2, "lng": (w + e) / 2,
+                               "extent_m": round(haversine_m(s, w, n, e) / 2)})
+    return placed

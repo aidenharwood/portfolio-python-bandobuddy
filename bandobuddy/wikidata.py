@@ -7,6 +7,7 @@ Wikipedia intros then confirm ("disused", "now-closed") or rule out ("demolished
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from urllib.parse import unquote
 
 import requests
@@ -167,6 +168,33 @@ def _sparql_literal(rx: str) -> str:
 
 def build_tile_query(s: float, w: float, n: float, e: float, limit: int = TILE_ROW_LIMIT) -> str:
     """Candidate items inside a lat/lng box that belong to the UK (P17 = Q145)."""
+    return _candidates(f"""SERVICE wikibase:box {{
+    ?item wdt:P625 ?coord .
+    bd:serviceParam wikibase:cornerSouthWest "Point({w:.6f} {s:.6f})"^^geo:wktLiteral .
+    bd:serviceParam wikibase:cornerNorthEast "Point({e:.6f} {n:.6f})"^^geo:wktLiteral .
+  }}""", limit)
+
+
+def build_changes_query(since: datetime, until: datetime) -> str:
+    """The UK's items with a position that were edited between two times. Wikidata has an index of edit times, so a few
+    hours' worth take it seconds; anything from before then isn't looked at."""
+    return f"""
+SELECT ?item WHERE {{
+  hint:Query hint:optimizer "None" .
+  ?item schema:dateModified ?edited . hint:Prior hint:rangeSafe true .
+  FILTER(?edited >= "{since:%Y-%m-%dT%H:%M:%SZ}"^^xsd:dateTime && ?edited < "{until:%Y-%m-%dT%H:%M:%SZ}"^^xsd:dateTime)
+  ?item wdt:P17 wd:Q145 ; wdt:P625 ?coord .
+}}
+"""
+
+
+def build_items_query(qids: list[str]) -> str:
+    """The candidates among particular items."""
+    return _candidates(f"""VALUES ?item {{ {' '.join(f'wd:{q}' for q in qids)} }}
+  ?item wdt:P625 ?coord .""", TILE_ROW_LIMIT)
+
+
+def _candidates(which: str, limit: int) -> str:
     return f"""
 SELECT ?item ?label ?coord
        (GROUP_CONCAT(DISTINCT ?typeLabel; separator="|") AS ?types)
@@ -174,11 +202,7 @@ SELECT ?item ?label ?coord
        (SAMPLE(?end) AS ?ended) (SAMPLE(?article) AS ?wiki)
        (GROUP_CONCAT(DISTINCT ?alias; separator="|") AS ?aliases) (SAMPLE(?edited) AS ?modified)
 WHERE {{
-  SERVICE wikibase:box {{
-    ?item wdt:P625 ?coord .
-    bd:serviceParam wikibase:cornerSouthWest "Point({w:.6f} {s:.6f})"^^geo:wktLiteral .
-    bd:serviceParam wikibase:cornerNorthEast "Point({e:.6f} {n:.6f})"^^geo:wktLiteral .
-  }}
+  {which}
   ?item wdt:P17 wd:Q145 .
   ?item rdfs:label ?label . FILTER(LANG(?label) = "en")
   OPTIONAL {{ ?item wdt:P31 ?type . ?type rdfs:label ?typeLabel . FILTER(LANG(?typeLabel) = "en") }}
@@ -200,10 +224,24 @@ _POINT = re.compile(r"Point\(\s*([-\d.eE]+)\s+([-\d.eE]+)\s*\)")
 
 def fetch_tile(s: float, w: float, n: float, e: float, session: requests.Session) -> list[dict]:
     """Raw candidate rows for one box: {qid, label, lat, lng, types, states, ended, wiki}."""
+    return _rows(_query(build_tile_query(s, w, n, e), session))
+
+
+def fetch_changed(since: datetime, until: datetime, session: requests.Session) -> list[str]:
+    """Which of the UK's items were edited between two times."""
+    return sorted({b["item"]["value"].rsplit("/", 1)[1] for b in _query(build_changes_query(since, until), session)})
+
+
+def fetch_items(qids: list[str], session: requests.Session) -> list[dict]:
+    """Raw candidate rows for particular items: those that aren't candidates (any more) are left out."""
+    return _rows(_query(build_items_query(qids), session))
+
+
+def _query(query: str, session: requests.Session) -> list[dict]:
     try:
         resp = session.get(
             SPARQL_URL,
-            params={"query": build_tile_query(s, w, n, e), "format": "json"},
+            params={"query": query, "format": "json"},
             headers={"User-Agent": USER_AGENT, "Accept": "application/sparql-results+json"},
             timeout=75,
         )
@@ -223,7 +261,10 @@ def fetch_tile(s: float, w: float, n: float, e: float, session: requests.Session
         raise ServiceBusy("Wikidata returned an unreadable response")
     if len(bindings) >= TILE_ROW_LIMIT:
         raise TileTooBig("too many results for one query")
+    return bindings
 
+
+def _rows(bindings: list[dict]) -> list[dict]:
     rows: dict[str, dict] = {}
     for b in bindings:
         m = _POINT.search(b.get("coord", {}).get("value", ""))

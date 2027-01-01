@@ -15,7 +15,7 @@ DB_NAME = "bandobuddy.db"
 UK_BBOX = (49.8, -8.7, 60.95, 1.9)  # south, west, north, east
 GEOFABRIK_UK_URL = "https://download.geofabrik.de/europe/united-kingdom-latest.osm.pbf"
 
-DEFAULT_UPDATE_DAYS = 7
+DEFAULT_UPDATE_DAYS = 1
 
 # Building kinds usually worth the trip if they're dead. Matched exactly against OSM kinds and
 # Wikidata types (so "sports_school" or "driving_school" don't count as schools).
@@ -106,7 +106,7 @@ BEST = {
     "min_score": WEAK_BELOW,
     "exclude_reports": ["lived-in", "conversion", "demolition"],
     "conditions": ["Abandoned", "Disused", "Ruin", "At risk", "Empty", "Unfinished", "Old military", "Cave",
-                   "Demolition approved", "Closing", "Underground", "Ownerless"],
+                   "Demolition approved", "Closing", "Underground", "Ownerless", "Fire damaged"],
                    # ...and "Closed 1998" and the like
     "skip_kinds": ["brownfield land", "brownfield", "vacant land", "telephone", "public bookcase", "petroleum well",
                    "old workings", "spoil heap", "mine shaft", "mineshaft", "shaft", "air shaft", "quarry", "mine dump",

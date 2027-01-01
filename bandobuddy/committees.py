@@ -58,6 +58,7 @@ READER = 2                       # raised when the phrases or the way reports ar
 FIRST_SINCE = date(2016, 1, 1)   # a first look goes back ten years; older papers are mostly overtaken
 OVERLAP_DAYS = 35                # later looks go back a few weeks before the last, for papers published late
 MAX_PAGES = 40                   # ten results a page
+REST_DAYS = 28                   # the longest a council that keeps turning searches away is left before asking again
 UNPLACED_DAYS = 60               # how long to go on looking for a report's address, when it couldn't be found at first
 MAX_REPORT_BYTES = 15 << 20      # a report is a few hundred kilobytes; whole agenda packs (with plans) aren't read
 _POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?) ?(\d[A-Z]{2})\b")
@@ -304,16 +305,23 @@ class Memory:
         with self.lock:
             self.data["committees"][base] = {"ids": ids, "at": today.isoformat()}
 
-    def mark_refused(self, base: str, why: str) -> None:
+    def mark_refused(self, base: str, why: str, today: date) -> None:
+        """Ask again tomorrow, then in two days, four, eight... A council whose site turns robots away has answered;
+        asking it every day wouldn't change that, but sites that are only down come back."""
         with self.lock:
-            self.data["refused"][base] = why
+            times = self.data["refused"].get(base, {}).get("times", 0) + 1
+            rest = min(2 ** (times - 1), REST_DAYS)
+            self.data["refused"][base] = {"why": why, "times": times, "next": (today + timedelta(days=rest)).isoformat()}
+
+    def resting(self, base: str, today: date) -> bool:
+        return self.data["refused"].get(base, {}).get("next", "") > today.isoformat()
 
     def mark_answered(self, base: str) -> None:
         with self.lock:
             self.data["refused"].pop(base, None)
 
     def refused(self, sites) -> list[str]:
-        """Which of these councils turned the last run away, or didn't answer it."""
+        """Which of these councils turned us away, or didn't answer, when last asked."""
         return [council for council, base in sites if base in self.data["refused"]]
 
     def keep_unplaced(self, statement: dict) -> None:
@@ -411,6 +419,8 @@ def _ask_council(session: requests.Session, council: str, base: str, memory: Mem
             yield {**said, "lat": point[0], "lng": point[1]}
         memory.looked_again(key, bool(point), today)
     last = memory.asked(base)
+    if last == today or memory.resting(base, today):       # once a day is plenty, however often we're restarted
+        return
     since = max(FIRST_SINCE, last - timedelta(days=OVERLAP_DAYS)) if last else FIRST_SINCE
     until = today + timedelta(days=120)      # agendas go up a week or two before the meeting
     try:
@@ -449,7 +459,7 @@ def _ask_council(session: requests.Session, council: str, base: str, memory: Mem
         # One council's site being down doesn't stop the rest; it's asked again next time. But it's noted: when most
         # of them started turning every search away, the runs went on finding nothing and saying all was well.
         status = getattr(getattr(exc, "response", None), "status_code", None)
-        memory.mark_refused(base, f"HTTP {status}" if status else type(exc).__name__)
+        memory.mark_refused(base, f"HTTP {status}" if status else type(exc).__name__, today)
 
 
 def _pause(seconds: float, cancel: threading.Event | None) -> None:

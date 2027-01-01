@@ -11,9 +11,11 @@ import hashlib
 import json
 import math
 import os
+import pickle
 import re
 import threading
 import sqlite3
+import zlib
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,6 +85,16 @@ def _batches(rows: list, size: int = WRITE_BATCH):
     for at in range(0, len(rows), size):
         yield rows[at:at + size]
 CLUSTER_PX = 80        # roughly how wide a cluster cell is on screen: wide enough to leave the map showing
+
+
+def _site_row(s: dict) -> tuple:
+    return (s["key"], s["name"], s["lat"], s["lng"], s["score"], s["strength"], s["category"], s["condition"],
+            s["kind"], s["sources"], json.dumps(s["reasons"], ensure_ascii=False),
+            json.dumps(s["detail"], ensure_ascii=False), s["first_seen"], s["added"],
+            json.dumps(s.get("aliases") or [], ensure_ascii=False),
+            json.dumps(s.get("entrances") or [], ensure_ascii=False), s.get("reported"), s.get("reported_as"),
+            s.get("reported_by"), json.dumps(s["report"]) if s.get("report") else None,
+            json.dumps(s.get("dates") or {}), s.get("vacancy", 0))
 
 
 def now_iso() -> str:
@@ -227,12 +239,36 @@ class Store:
                                  "AND gone_at IS NULL", (now_iso(), source, before))
             return cur.rowcount
 
-    def active_osm(self) -> list[dict]:
+    def active_osm(self) -> Iterator[dict]:
+        """One at a time: about half only say what's been knocked down or is open to visitors."""
         with self.connect() as db:
-            rows = db.execute("SELECT osm_id, lat, lng, tags, extent_m, edited, first_seen FROM osm_items"
-                              " WHERE gone_at IS NULL")
-            return [{"osm_id": r["osm_id"], "lat": r["lat"], "lng": r["lng"], "tags": json.loads(r["tags"]),
-                     "extent_m": r["extent_m"] or 0, "edited": r["edited"], "first_seen": r["first_seen"]} for r in rows]
+            for r in db.execute("SELECT osm_id, lat, lng, tags, extent_m, edited, first_seen FROM osm_items"
+                                " WHERE gone_at IS NULL"):
+                yield {"osm_id": r["osm_id"], "lat": r["lat"], "lng": r["lng"], "tags": json.loads(r["tags"]),
+                       "extent_m": r["extent_m"] or 0, "edited": r["edited"], "first_seen": r["first_seen"]}
+
+    def osm_ids(self) -> set[str]:
+        with self.connect() as db:
+            return {r[0] for r in db.execute("SELECT osm_id FROM osm_items WHERE gone_at IS NULL")}
+
+    def take_gone(self, osm_ids: Iterable[str]) -> int:
+        """These have been deleted from OpenStreetMap, or aren't of interest any more."""
+        gone, at, ids = 0, now_iso(), sorted(osm_ids)
+        for batch in _batches(ids):
+            with self.connect() as db:
+                for some in _batches(batch, 500):
+                    gone += db.execute(f"UPDATE osm_items SET gone_at = ? WHERE gone_at IS NULL AND osm_id IN "
+                                       f"({','.join('?' * len(some))})", [at, *some]).rowcount
+        return gone
+
+    def take_wd_gone(self, qids: Iterable[str]) -> int:
+        """These aren't candidates any more, or aren't in Wikidata."""
+        gone = 0
+        for some in _batches(sorted(qids), 500):
+            with self.connect() as db:
+                gone += db.execute(f"UPDATE wd_items SET gone_at = ? WHERE gone_at IS NULL AND qid IN "
+                                   f"({','.join('?' * len(some))})", [now_iso(), *some]).rowcount
+        return gone
 
     def active_wd(self) -> list[dict]:
         with self.connect() as db:
@@ -342,20 +378,22 @@ class Store:
             return {r["status"]: r["n"] for r in rows}
 
     # -- sites ------------------------------------------------------------------------------------
-    def replace_sites(self, sites: list[dict]) -> None:
-        rows = [(s["key"], s["name"], s["lat"], s["lng"], s["score"], s["strength"], s["category"], s["condition"],
-                 s["kind"], s["sources"], json.dumps(s["reasons"], ensure_ascii=False),
-                 json.dumps(s["detail"], ensure_ascii=False), s["first_seen"], s["added"],
-                 json.dumps(s.get("aliases") or [], ensure_ascii=False),
-                 json.dumps(s.get("entrances") or [], ensure_ascii=False), s.get("reported"), s.get("reported_as"),
-                 s.get("reported_by"), json.dumps(s["report"]) if s.get("report") else None,
-                 json.dumps(s.get("dates") or {}), s.get("vacancy", 0)) for s in sites]
+    def replace_sites(self, sites: Iterable[dict]) -> None:
+        """The new map. Taken a place at a time and packed as it comes: unpacked, the UK's is half a gigabyte."""
+        packed: list[bytes] = []
         # Phones keep a copy of the map, and answer from it while it matches the server's. A rebuild that comes
         # out the same (a restart, or an update that found nothing new) leaves theirs current, and the table alone.
         # The best-spots rules count too: phones apply them to their copy, so new rules need a new copy.
         digest = hashlib.blake2b(json.dumps(BEST, sort_keys=True).encode("utf-8"), digest_size=16)
-        for row in rows:
-            digest.update("\x1f".join(map(str, row)).encode("utf-8", "surrogatepass") + b"\x1e")
+        rows: list[tuple] = []
+        for s in sites:
+            rows.append(_site_row(s))
+            digest.update("\x1f".join(map(str, rows[-1])).encode("utf-8", "surrogatepass") + b"\x1e")
+            if len(rows) >= WRITE_BATCH:
+                packed.append(zlib.compress(pickle.dumps(rows), 1))
+                rows = []
+        if rows:
+            packed.append(zlib.compress(pickle.dumps(rows), 1))
         digest = digest.hexdigest()
         if digest == self.get_setting("sites_digest") and self.get_setting("sites_built"):
             return
@@ -366,7 +404,8 @@ class Store:
         with self.connect() as db:
             db.execute(f"DROP TABLE IF EXISTS {table}")
             db.execute(f"CREATE TABLE {table} {SITES_DDL}")
-        for batch in _batches(rows):
+        for batch in packed:
+            batch = pickle.loads(zlib.decompress(batch))
             with self.connect() as db:
                 db.executemany(f"INSERT INTO {table} VALUES ({', '.join('?' * len(batch[0]))})", batch)
         with self.connect() as db:

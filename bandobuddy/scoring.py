@@ -88,10 +88,16 @@ def category_for(site: dict) -> str:
 _UNDERGROUND = re.compile(r"worked underground|underground (?:quarr|mine|workings|galler)", re.I)
 
 
+_BURNT = re.compile(r"\bburnt?[- ]?(?:out|down)\b|\bburned[- ]?(?:out|down)\b|\bgutted by\b|fire[- ]?damaged?\b"
+                    r"|(?:destroyed|damaged|lost) (?:by|in) (?:a |an? \w+ )?fire|(?:following|after) (?:a|the) fire\b", re.I)
+
+
 def _condition_from(evidence: str) -> str | None:
     text = evidence.lower()
-    if "heritage at risk" in text:
+    if "heritage at risk" in text or "buildings at risk register has" in text:
         return "At risk"
+    if "records restoration in progress" in text:
+        return "Being restored"
     if "heritage site open to visitors" in text:
         return "Heritage site"
     if "demolition approved" in text:
@@ -104,6 +110,8 @@ def _condition_from(evidence: str) -> str | None:
         return "Reused"
     if "single shop unit" in text:
         return "Closed"
+    if _BURNT.search(text):
+        return "Fire damaged"
     if re.search(r"\bruin", text):
         return "Ruin"
     if re.search(r"abandoned|derelict|boarded[- ]up|disrepair|dilapidated|poor state of repair", text):
@@ -278,7 +286,9 @@ def score_site(site: dict) -> tuple[int, list[str]]:
     if len(agreeing) > 2:
         score += min(10, 5 * (len(agreeing) - 2))
 
-    word = dead_name_hit(site.get("name"))
+    # A photo's caption stands in for a name, and has been counted: "Derelict farmhouse, Kyre Green".
+    captioned = all(m.get("source") == "geograph" for m in members_of(site))
+    word = None if captioned else dead_name_hit(site.get("name"))
     if word:
         score += 15
         if f"Its name says '{word}'" not in reasons:

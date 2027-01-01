@@ -82,9 +82,9 @@ class FakeResp:
         return False
 
 
-def wd_item(qid, label, north, east, types="", states="", ended=None, wiki=False, at=None):
+def wd_item(qid, label, north, east, types="", states="", ended=None, wiki=False, at=None, edited="2024-01-01T00:00:00Z"):
     lat, lng = at or offset(*CENTER, north, east)
-    return {"qid": qid, "label": label, "lat": lat, "lng": lng, "types": types, "states": states,
+    return {"qid": qid, "label": label, "lat": lat, "lng": lng, "types": types, "states": states, "edited": edited,
             "ended": ended, "wiki": ("https://en.wikipedia.org/wiki/" + label.replace(" ", "_")) if wiki else None}
 
 
@@ -115,24 +115,33 @@ class FakeSession:
         if self.busy_next:
             self.busy_next -= 1
             return FakeResp(429, text="Too Many Requests", headers={"Retry-After": "0"})
+        if "FILTER(?edited" in query:
+            since, until = re.findall(r'"([^"]+)"\^\^xsd:dateTime', query)
+            return FakeResp(200, {"results": {"bindings": [
+                {"item": {"value": f"http://www.wikidata.org/entity/{it['qid']}"}} for it in self.wikidata
+                if since <= it["edited"] < until]}})
+        if "VALUES ?item" in query:
+            wanted = re.findall(r"wd:(Q\d+)", query.split("}")[0].split("VALUES")[1])
+            return FakeResp(200, {"results": {"bindings": [self._binding(it) for it in self.wikidata if it["qid"] in wanted]}})
         sw = re.search(r'cornerSouthWest "Point\(([-\d.]+) ([-\d.]+)\)"', query)
         ne = re.search(r'cornerNorthEast "Point\(([-\d.]+) ([-\d.]+)\)"', query)
         w, s = float(sw.group(1)), float(sw.group(2))
         e, n = float(ne.group(1)), float(ne.group(2))
         if e - w > self.split_wider_than:
             return FakeResp(500, text="java.util.concurrent.TimeoutException")
-        bindings = []
-        for it in self.wikidata:
-            if s <= it["lat"] < n and w <= it["lng"] < e:
-                b = {"item": {"value": f"http://www.wikidata.org/entity/{it['qid']}"}, "label": {"value": it["label"]},
-                     "coord": {"value": f"Point({it['lng']} {it['lat']})"}, "types": {"value": it["types"]},
-                     "states": {"value": it["states"]}}
-                if it["ended"]:
-                    b["ended"] = {"value": it["ended"]}
-                if it["wiki"]:
-                    b["wiki"] = {"value": it["wiki"]}
-                bindings.append(b)
-        return FakeResp(200, {"results": {"bindings": bindings}})
+        return FakeResp(200, {"results": {"bindings": [
+            self._binding(it) for it in self.wikidata if s <= it["lat"] < n and w <= it["lng"] < e]}})
+
+    @staticmethod
+    def _binding(it: dict) -> dict:
+        b = {"item": {"value": f"http://www.wikidata.org/entity/{it['qid']}"}, "label": {"value": it["label"]},
+             "coord": {"value": f"Point({it['lng']} {it['lat']})"}, "types": {"value": it["types"]},
+             "states": {"value": it["states"]}}
+        if it["ended"]:
+            b["ended"] = {"value": it["ended"]}
+        if it["wiki"]:
+            b["wiki"] = {"value": it["wiki"]}
+        return b
 
     def get(self, url, params=None, headers=None, timeout=None, stream=False):
         self.calls.append(("GET", url))
