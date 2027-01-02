@@ -306,6 +306,49 @@ class GeographTests(unittest.TestCase):
         self.assertIsNone(geograph.matches("OS benchmark, 90 Coton Mount", broad))             # the broad tag alone
         self.assertEqual(geograph.matches("The Queensferry Hotel", broad, "Disused public house.")[0], "words")
 
+    def test_wartime_structures(self):
+        for title, kind, name in (
+                ("Discovering RAF Ibsley: Battle Command Headquarters (5)", "bunker", "RAF Ibsley: Battle Command Headquarters"),
+                ("WWII Hampshire - RAF Chilbolton Battle HQ  (1)", "bunker", "RAF Chilbolton Battle HQ"),
+                ("Mid Wales WWII defences: RAF Morfa (Tywyn) - Battle HQ (1)", "bunker", "RAF Morfa (Tywyn) - Battle HQ"),
+                ("ROC Monitoring Post, off Long Lane, Craven Arms", "observation post", "ROC Monitoring Post, off Long Lane, Craven Arms"),
+                ("Pillbox beside the Gloucester and Sharpness Canal", "pillbox", "Pillbox beside the Gloucester and Sharpness Canal"),
+                ("Flooded WW2 air raid shelter", "air raid shelter", "Flooded WW2 air raid shelter"),
+                ("Former nuclear bunker, Town", "bunker", "Former nuclear bunker, Town")):
+            self.assertEqual(geograph.matches(title), ("wartime", ""), title)
+            lead = geograph.judge({"ref": "1", "photo": "2", "title": title, "on": days_ago(300), "by": "A", "why": "wartime", "photos": 1})
+            self.assertEqual((lead["kind"], lead["name"]), (kind, name))
+            self.assertGreaterEqual(lead["weight"], 20)
+            self.assertEqual(_condition_from(lead["evidence"]), "Old military", title)
+        for title in ("View from the pillbox", "Path past an air raid shelter", "Bunker on the 7th, Town Golf Club", "Pillbox museum, Town",
+                      "Site of wartime pillbox", "Coal bunker", "Turquoise Nissen hut", "Blockhouse Cottages", "Pillbox Hill",
+                      "Bunkers Hill", "Notice at the Secret Nuclear Bunker", "Radar station, Town"):
+            self.assertIsNone(geograph.matches(title), title)
+        old = geograph.judge({"ref": "1", "photo": "2", "title": "Pillbox, Town", "on": "2006-01-01", "by": "A", "why": "wartime", "photos": 1})
+        self.assertEqual(old["weight"], 16)
+        photo = {"by": "A", "why": "wartime", "on": "2015-10-08", "lng": -1.7687}
+        places = geograph.spots({
+            "1": {**photo, "title": "Discovering RAF Ibsley: Battle Command Headquarters (1)", "lat": 50.87856},
+            "2": {**photo, "title": "Discovering RAF Ibsley: Battle Command Headquarters (11)", "lat": 50.88008},
+            "3": {**photo, "title": "Pillbox", "lat": 50.89}, "4": {**photo, "title": "Pillbox", "lat": 50.8915}})
+        self.assertEqual([(p["ref"], p["photos"]) for p in places], [("1", 2), ("3", 1), ("4", 1)])
+
+    def test_a_bunker_in_the_national_trusts_woods(self):
+        """RAF Ibsley's battle headquarters: mapped without a name, and a walk goes by it."""
+        store, now = Store(Path(tempfile.mkdtemp()) / "t.db"), "2026-01-01T00:00:00+00:00"
+        store.upsert_osm([
+            {"osm_id": "node/1", "lat": 50.8785963, "lng": -1.7687832, "tags": {"military": "bunker"}, "edited": "2019-06-18"},
+            {"osm_id": "relation/2", "lat": 50.88294, "lng": -1.76046, "extent_m": 1284.0, "edited": "2025-08-20",
+             "tags": {"type": "route", "route": "foot", "operator": "National Trust", "name": "A Walk to the Huff Duff", "tourism": "yes"}}], now)
+        lead = geograph.judge({"ref": "1", "photo": "2", "title": "Discovering RAF Ibsley: Battle Command Headquarters (5)",
+                               "on": "2015-10-08", "by": "Mike Searle", "why": "wartime", "photos": 11})
+        store.upsert_od([{"aliases": [], "reported": "2015-10-08", "reported_as": "photographed", **lead, "dataset": "geograph",
+                          "lat": 50.878556, "lng": -1.768692}], now)
+        build_sites(store)
+        site, = store.query_sites(best=True)[1]
+        self.assertEqual((site["name"], site["condition"], site["sources"]),
+                         ("RAF Ibsley: Battle Command Headquarters", "Old military", "osm+geograph"))
+
     def table(self, *rows):
         return gzip.compress("".join("\t".join(r) + "\n" for r in rows).encode("cp1252"))
 

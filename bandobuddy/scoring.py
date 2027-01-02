@@ -141,7 +141,8 @@ def _condition_from(evidence: str) -> str | None:
         return "Underground"
     if re.search(r"old (mine|quarry|colliery)|adit|mineshaft|mine_shaft", text):
         return "Old workings"
-    if re.search(r"bunker|pillbox|observation post|observer corps|monitoring post|\broc\b post|defence heritage record", text):
+    if re.search(r"bunker|pillbox|observation post|observer corps|monitoring post|\broc\b post|defence heritage record"
+                 r"|battle (?:command )?(?:headquarters|hq)\b|air[- ]raid shelter|gun emplacement|pill[ -]box|anti[- ]?aircraft", text):
         return "Old military"
     if "former" in text:
         return "Former"

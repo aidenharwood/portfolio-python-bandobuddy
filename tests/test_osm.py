@@ -64,6 +64,14 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(in_use_as({"tourism": "attraction"}), "Visitor attraction")
         self.assertEqual(in_use_as({"railway": "station", "usage": "tourism"}), "Heritage railway")
         self.assertEqual(in_use_as({"historic": "ruins", "operator": "English Heritage"}), "Heritage site")
+        self.assertEqual(in_use_as({"building": "yes", "name": "Ickworth House", "operator": "National Trust"}), "Heritage site")
+        # What it owns or waymarks isn't all somewhere with a front door.
+        for tags in ({"type": "route", "route": "foot", "name": "A Walk to the Huff Duff", "tourism": "yes"},
+                     {"landuse": "forest", "name": "Fir Walk"}, {"natural": "heath", "name": "Ibsley Common"},
+                     {"amenity": "parking"}, {"barrier": "gate"}, {"highway": "path"}, {"amenity": "bench"},
+                     {"historic": "archaeological_site", "name": "Hillfort"}):
+            self.assertIsNone(in_use_as({**tags, "operator": "National Trust"}), tags)
+        self.assertIsNone(in_use_as({"type": "route", "route": "railway", "tourism": "attraction", "name": "Volks Electric Railway"}))
         self.assertIsNone(in_use_as({"railway": "station"}))                 # an ordinary station
         self.assertIsNone(in_use_as({"building": "ruins"}))
         # Kept by the extract even though it's no lead itself.

@@ -1,4 +1,4 @@
-"""Geograph: photos of derelict buildings, captioned by whoever stood in front of them.
+"""Geograph: photos of derelict buildings and wartime structures, captioned by whoever stood in front of them.
 
 Geograph Britain and Ireland has a photo of nearly every square kilometre, 8.7 million of them, each with a caption, a
 date and where its subject is, usually to ten metres: "Derelict farmhouse, Kyre Green". Nothing official records
@@ -8,6 +8,10 @@ day's changes (about 100 KB).
 
 A caption says what a place was like on the day, so how recent the photo is decides how good a lead it is. What
 matched is kept in the data folder, and photos of one spot are one place.
+
+Pillboxes, bunkers and airfields' battle headquarters count whatever the caption says of their state: nobody's used
+one since. Geograph has photos of thousands that no open register or map has. (The Defence of Britain archive, the
+fullest record of them, isn't published for reuse.)
 """
 from __future__ import annotations
 
@@ -33,8 +37,9 @@ DUMPS = "http://data.geograph.org.uk/dumps/"
 CHANGES = DUMPS + "gridimage_search/"
 PHOTO_URL = "https://www.geograph.org.uk/photo/{}"
 MEMORY = "geograph.json"
-READER = 1                 # raised when what counts as a match changes: everything's read again
+READER = 2                 # raised when what counts as a match changes: everything's read again
 SAME_SPOT_M = 60           # photos this close are of one place
+SAME_HQ_M = 300            # ...and this close if they're a series on one battle headquarters: an airfield had one
 HEADERS = {"User-Agent": USER_AGENT}
 TIMEOUT = 120
 Progress = Callable[[str, int, "int | None"], None]
@@ -73,8 +78,40 @@ _STATES = re.compile(r"derelict|abandoned|disused|empty|boarded|burnt|burned|fir
                      r"|dilapidated|neglected", re.I)
 
 
+# Wartime and Cold War structures by what they're called, what kind each is, and how good a lead: a battle headquarters
+# has rooms to see, a pillbox one. Not Nissen huts (most are somebody's store) or radar stations (most are working).
+_WARTIME = [(re.compile(rx, re.I), kind, weight) for rx, kind, weight in (
+    (r"battle (?:command )?(?:headquarters|hq)\b", "bunker", 24),
+    (r"\b(?:nuclear|cold war|ww ?(?:2|ii)|world war(?: two| ii| 2)?|wartime|war[- ]time|military|raf|underground|command|roc"
+     r"|control|ammunition|starfish|decoy|civil defence|auxiliary unit) (?:control |command |observation )?bunker", "bunker", 24),
+    (r"\broc (?:monitoring |observation |underground |nuclear )*(?:post|bunker)|(?:royal )?observer corps (?:\w+ ){0,2}(?:post|bunker)",
+     "observation post", 24),
+    (r"\b(?:raf|airfield|wartime|ww ?(?:2|ii)|disused|old|former)\b[^.]{0,40}\b(?:control tower|watch office)", "military building", 20),
+    (r"\bpill[ -]?box(?:es)?\b", "pillbox", 20), (r"\bgun emplacement|anti[- ]?aircraft (?:battery|gun site|site|post)", "pillbox", 20),
+    (r"\bair[- ]raid shelter", "air raid shelter", 20))]
+_NOT_WARTIME = re.compile(r"museum|memorial|plaque|\b(?:site|remains) of\b|converted|conversion|restored|demolished|removed|golf|replica"
+                          r"|reconstruct|re-?enact|post ?box|\bsigns?\b|\bnotice\b|\bbench ?mark|pill ?box (?:hill|lane|road|cottage)", re.I)
+# "View from the pillbox", "Path past an air raid shelter": a photo of something else.
+_BACKGROUND = re.compile(r"\b(?:from|past|near|towards|beyond|behind|above|opposite|below|approaching|beside|by|to|between|with)\b"
+                         r"[^,:;(]{0,25}$", re.I)
+
+
+def wartime(title: str) -> tuple[str, int] | None:
+    """(kind, weight) for a caption that names a wartime structure as what's in the photo."""
+    if _NOT_WARTIME.search(title):
+        return None
+    for rx, kind, weight in _WARTIME:
+        m = rx.search(title)
+        if m and not _BACKGROUND.search(title[:m.start()]):
+            return kind, weight
+    return None
+
+
 def matches(title: str, tags: str = "", comment: str = "") -> tuple[str, str] | None:
-    """What says this is a photo of a derelict building: its ("title", ""), a ("tag", which), its ("words", them)."""
+    """What says this is a photo of a derelict building: its ("title", ""), a ("tag", which), its ("words", them). Or of
+    a ("wartime", "") structure."""
+    if wartime(title):
+        return "wartime", ""
     if _NOT.search(title):
         return None
     if _SAYS.search(title):
@@ -93,6 +130,8 @@ def matches(title: str, tags: str = "", comment: str = "") -> tuple[str, str] | 
 _WORDS = (b"derelict", b"abandoned", b"disused", b"dilapidated", b"boarded", b"burnt", b"burned", b"fire damaged",
           b"fire-damaged", b"by fire", b"ruin", b"roofless", b"unoccupied", b"uninhabited", b"empty", b"neglected",
           b"vacant")
+_WARTIME_WORDS = (b"battle h", b"battle command", b"bunker", b"roc ", b"observer corps", b"control tower", b"watch office",
+                  b"pillbox", b"pill box", b"pill-box", b"gun emplacement", b"aircraft", b"raid shelter")
 
 
 def _photo(title, taken, lat, lng, who, match: tuple[str, str]) -> dict | None:
@@ -203,7 +242,7 @@ class Geograph:
         if new:
             kept.save()
         places = spots(kept.data["photos"])
-        progress("photos of derelict buildings", len(places), len(places))
+        progress("photos of derelict buildings and wartime structures", len(places), len(places))
         yield from places
 
     def _everything(self, session: requests.Session, progress: Progress, cancel) -> dict:
@@ -220,13 +259,13 @@ class Geograph:
         photos: dict[str, dict] = {}
         blocks, upto = self._table(session, "gridimage_base", "reading Geograph's captions", progress, cancel)
         for block in blocks:
-            lines = _lines_with(block)
+            lines = _lines_with(block, _WORDS + _WARTIME_WORDS)
             lines.update(line for line in block.split(b"\n") if line[:line.find(b"\t")] in said)
             for line in lines:
                 f = _text(line).split("\t")
-                if len(f) <= 10 or f[4] not in ("geograph", "accepted") or _NOT.search(f[3]):
+                if len(f) <= 10 or f[4] not in ("geograph", "accepted"):
                     continue
-                match = matches(f[3]) or said.get(f[0].encode())
+                match = matches(f[3]) or (None if _NOT.search(f[3]) else said.get(f[0].encode()))
                 photo = _photo(f[3], f[5], f[9], f[10], f[2], match) if match else None
                 if photo:
                     photos[f[0]] = photo
@@ -278,19 +317,35 @@ def spots(photos: dict[str, dict]) -> list[dict]:
     """One row a place: its latest photo, and how many there are. Known by its first photo, so a new photo of it
     isn't a new place."""
     cells: dict[tuple[int, int], list[dict]] = {}
+    headquarters: dict[str, list[dict]] = {}
     out = []
     for pid, p in sorted(photos.items(), key=lambda kv: int(kv[0])):
         ci, cj = math.floor(p["lat"] / 0.001), math.floor(p["lng"] / 0.0015)
         place = next((s for di in (-1, 0, 1) for dj in (-1, 0, 1) for s in cells.get((ci + di, cj + dj), ())
                       if haversine_m(p["lat"], p["lng"], s["at"][0], s["at"][1]) <= SAME_SPOT_M), None)
+        hq = _place_name(p["title"]).lower() if p["why"] == "wartime" and _WARTIME[0][0].search(p["title"]) else None
+        if place is None and hq:
+            place = next((s for s in headquarters.get(hq, ())
+                          if haversine_m(p["lat"], p["lng"], s["at"][0], s["at"][1]) <= SAME_HQ_M), None)
         if place is None:
             place = {"ref": pid, "at": (p["lat"], p["lng"]), "photos": 0, "on": ""}
             cells.setdefault((ci, cj), []).append(place)
             out.append(place)
+        if hq and place not in headquarters.setdefault(hq, []):
+            headquarters[hq].append(place)
         place["photos"] += 1
         if p["on"] >= place["on"]:
             place.update(p, photo=pid)
     return out
+
+
+# "Discovering RAF Ibsley: Battle Command Headquarters (5)", "WWII Hampshire - RAF Chilbolton Battle HQ (1)": a series of photos.
+_SERIES = re.compile(r"^(?:discovering |[\w ]{0,20}\bww ?(?:2|ii)\b[\w ]{0,20}(?::| -)\s+)", re.I)
+
+
+def _place_name(title: str) -> str:
+    name = _SERIES.sub("", re.sub(r"\s*[(\[]?\d+ of \d+[)\]]?\s*$|\s*\(\d+\)\s*$", "", title)).strip(" .,:-")
+    return (name[:1].upper() + name[1:] if name else title)[:80]
 
 
 def judge(row: dict) -> dict:
@@ -303,16 +358,19 @@ def judge(row: dict) -> dict:
         years = 99
     kind = next((k for rx, k in _KINDS if rx.search(title)), "building")
     weight = 20 if years <= 5 else 14 if years <= 10 else 6
-    if kind in ("farm buildings", "shop") or (_RUINED.search(said) and not _STATES.search(said)):
+    if row["why"] == "wartime":        # concrete: it'll be there yet, if the photo isn't too old
+        kind, weight = wartime(title) or ("military building", 12)
+        weight -= 0 if years <= 10 else 4
+    elif kind in ("farm buildings", "shop") or (_RUINED.search(said) and not _STATES.search(said)):
         weight = min(weight, 12)       # a great many barns, and roofless crofts
-    if row["why"] != "title":          # a tag or a description can be of something in the background
+    if row["why"] in ("tag", "words"):          # a tag or a description can be of something in the background
         weight = min(weight, 16 if row["why"] == "tag" else 14)
     more = f", one of {row['photos']} here" if row["photos"] > 1 else ""
     quote = f"\"{title}\"" + (f", tagged \"{row['said']}\"" if row["why"] == "tag" and row.get("said") else
                               f": \"{row['said'].strip()[:160]}\"" if row.get("said") else "")
     return {
         "ref": row["ref"],
-        "name": title[:80],
+        "name": _place_name(title) if row["why"] == "wartime" else title[:80],
         "kind": kind,
         "weight": weight,
         "evidence": f"A photo on Geograph by {row['by']}, {row['on']}{more}: {quote}",
