@@ -91,14 +91,28 @@ def gone_as(tags: dict[str, str]) -> str | None:
     return None
 
 
+def _looked_after(tags: dict[str, str]) -> bool:
+    """Something the National Trust or the like runs for visitors: a house, a castle, a garden, a visitor centre. It
+    also has walking routes, woods, commons, car parks and benches, and a bunker in a wood it owns is still a bunker in
+    a wood: nobody's at the door."""
+    if tags.get("highway") or tags.get("barrier"):
+        return False
+    return (tags.get("historic") not in (None, "no", "memorial", "milestone", "boundary_stone", "archaeological_site")
+            or tags.get("building") not in (None, "no") or bool(tags.get("shop") or tags.get("fee") == "yes")
+            or tags.get("leisure") == "garden" or tags.get("amenity") in ("cafe", "restaurant", "pub", "place_of_worship")
+            or tags.get("information") in ("office", "visitor_centre"))
+
+
 def in_use_as(tags: dict[str, str]) -> str | None:
     """What a place is in use as today, if that's a visitor attraction ("Museum"), else None."""
+    if tags.get("type") == "route" or tags.get("route"):       # the line of a walk or a railway, not what it passes
+        return None
     if tags.get("tourism") in ATTRACTIONS:
         return ATTRACTIONS[tags["tourism"]]
     if tags.get("railway") in ("station", "halt") and (tags.get("usage") == "tourism"
                                                        or tags.get("railway:preserved") == "yes"):
         return "Heritage railway"
-    if HERITAGE_OPERATORS.search(tags.get("operator", "")):
+    if HERITAGE_OPERATORS.search(tags.get("operator", "")) and _looked_after(tags):
         return "Heritage site"
     return None
 

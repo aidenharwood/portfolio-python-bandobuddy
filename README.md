@@ -212,7 +212,7 @@ Wi-Fi is set to a *Private* network.
 | [Care Quality Commission](https://www.cqc.org.uk/about-us/transparency/using-cqc-data) closed locations | England | OGL v3 | Care homes and hospitals that closed, with nothing registered at the address since |
 | [Historical Railways Estate](https://nationalhighways.co.uk/our-work/historical-railways-estate/about-the-hre/) (National Highways) | Great Britain | Published by National Highways | Tunnels and viaducts on railway lines closed long ago |
 | [Buildings at Risk Register](https://www.buildingsatrisk.org.uk/) (Historic Environment Scotland) | Scotland | OGL v3 | Listed and other old buildings, mostly vacant, with their condition (as of 2024) |
-| [Geograph](https://www.geograph.org.uk/) photo captions | UK | CC BY-SA 2.0 | Buildings photographed and captioned as derelict, abandoned, empty or burnt out |
+| [Geograph](https://www.geograph.org.uk/) photo captions | UK | CC BY-SA 2.0 | Buildings photographed and captioned as derelict, abandoned, empty or burnt out; pillboxes, bunkers and airfields' battle headquarters |
 | [Active Places](https://www.activeplacespower.com/) (Sport England) | England | CC BY 4.0 | Leisure centres, pools, sports halls and hotels with them that have closed, when, and often why |
 | [Defence Heritage Record](https://admin.opendatani.gov.uk/dataset/ec7d7c68-6eba-48d3-9ce0-c109b17bc3fa) (Department for Communities) | Northern Ireland | OGL v3 | Pillboxes, air raid shelters, hangars and observer posts, and how much of each is left |
 | [MOD disposals](https://www.gov.uk/government/publications/disposal-database-house-of-commons-report) | UK | OGL v3 | Barracks, airfields, ranges and depots the Ministry of Defence has given up or is giving up |
@@ -307,6 +307,13 @@ years are good leads and older ones weak. So are barns and roofless crofts, of w
 where only a tag or the description says so: about one in three of those is of something in the background. The first run
 reads about 600 MB, in a minute or two; after that it's each day's changes. Captions are CC BY-SA 2.0: credit Geograph
 and the photographer, and share alike.
+
+It also keeps the ones that name a wartime or Cold War structure, whatever they say of its state: battle headquarters,
+bunkers, ROC posts, pillboxes, gun emplacements, air raid shelters and airfields' control towers, about 3,700 places. Most
+aren't in any open register or on OpenStreetMap, and where OpenStreetMap has an unnamed bunker, the caption names it: that's
+how the one in the woods opposite Moyles Court School is *RAF Ibsley: Battle Command Headquarters*. Captions where it's only
+in the background ("View from the pillbox") are left out, and so are Nissen huts and radar stations, mostly still in use. The
+fullest record of these, the Defence of Britain archive, isn't published for reuse, but you can import your own copy.
 
 **The MOD's disposals.** The Ministry of Defence gives Parliament a list of the sites it's disposing of, each with the
 year it's released: barracks, airfields, ranges, depots and officers' messes. The list has no positions, so each is
@@ -591,7 +598,8 @@ sources disagree the place takes the name most of them use, and a real name alwa
 there doesn't say it's now the National Mining Museum. So a place inside the outline of something OpenStreetMap
 maps as a museum, gallery, visitor attraction, theme park, zoo or heritage railway station, or run by English
 Heritage, the National Trust, Cadw or Historic Environment Scotland (or within 40 m of one mapped as a point),
-is demoted and its condition says so. Wikidata items typed as museums count too. Outlines bigger than 1.5 km, like
+is demoted and its condition says so. That's for houses, castles, gardens and visitor centres: the walking routes, woods,
+commons, car parks and benches they also look after say nothing about a bunker in the trees. Wikidata items typed as museums count too. Outlines bigger than 1.5 km, like
 a country park, are ignored: they say nothing about one building.
 
 **So are places that have gone.** OpenStreetMap maps demolished things with `demolished:*`, `razed:*` and
